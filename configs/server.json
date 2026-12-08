@@ -1,0 +1,14 @@
+{
+  "host": "0.0.0.0",
+  "port": 9000,
+  "tcp_nodelay": true,
+  "max_outbound_queue": 1024,
+  "auth_timeout_ms": 15000,
+  "heartbeat_interval_ms": 5000,
+  "heartbeat_timeout_ms": 15000,
+  "reconnect_grace_ms": 60000,
+  "history_limit_per_scope": 5000,
+  "dedup_cache_per_user": 2048,
+  "data_dir": "data",
+  "persist_to_disk": true
+}
