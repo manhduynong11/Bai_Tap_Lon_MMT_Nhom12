@@ -38,7 +38,7 @@
 - `src/net_compat.hpp`, `src/protocol.hpp`, `src/test_framing.cpp`: **(TV1)** Tầng tương thích mạng, Framing 4-byte Big-Endian, Envelope JSON, CRC32 & bắt gói Wireshark.
 - `src/server_engine.hpp`, `src/server.cpp`: **(TV2)** Lõi Server đa luồng bất đồng bộ hàng đợi gửi, Backpressure, Heartbeat FSM & Grace Reconnect.
 - `src/crypto_utils.hpp`, `src/auth_rbac.hpp`, `src/chat_router.hpp`, `src/storage.hpp`: **(TV3)** Xác thực SHA-256, RBAC, định tuyến nhóm/DM, khử trùng `msg_id`, cấp `seq` & lưu trữ WAL.
-- `src/client_core.hpp`, `src/client.cpp`, `src/test_system.cpp`: **(TV4)** Lõi Client tự phục hồi, giao diện CLI đa lệnh cho Demo 2 máy & kiểm thử tích hợp.
+- `src/client_core.hpp`, `src/console_ui.hpp`, `src/client.cpp`, `src/test_system.cpp`: **(TV4)** Lõi Client tự phục hồi, giao diện CLI gợi ý lệnh `/` + `Tab` autocomplete cho Demo 2 máy & kiểm thử tích hợp.
 - `src/fault_proxy.cpp`, `src/benchmark.cpp`, `plots/plot.py`: **(TV5)** Bộ giả lập suy hao mạng TCP, chạy thực nghiệm 4 kịch bản $\times$ 5 seeds & vẽ đồ thị.
 - `configs/`: Cấu hình Server và tham số thực nghiệm JSON.
 - `results/`: Dữ liệu `.csv` đo thực tế từ `benchmark.exe`.

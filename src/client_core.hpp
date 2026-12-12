@@ -441,6 +441,8 @@ private:
     }
 
     void stop_workers_only() {
+        stopped_.store(true);
+        state_cv_.notify_all();
         force_abort_current_socket();
         if (reader_thread_.joinable()) {
             reader_thread_.join();

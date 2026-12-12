@@ -93,7 +93,7 @@ Kết quả sinh ra gồm:
 | **Thành viên 1** | Đặc tả giao thức `PROTOCOL.md`, tương thích socket `src/net_compat.hpp`, đóng khung 4-byte + `CRC32` `src/protocol.hpp`, `src/test_framing.cpp`, phân tích gói tin Wireshark (`.pcapng`). |
 | **Thành viên 2** | Lõi Server đa luồng `src/server_engine.hpp`, `src/server.cpp`, hàng đợi gửi giới hạn & Backpressure, Heartbeat Watchdog phát hiện Half-Open TCP & Grace Period. |
 | **Thành viên 3** | Băm mật khẩu `src/crypto_utils.hpp`, xác thực & phân quyền RBAC `src/auth_rbac.hpp`, định tuyến nhóm/DM + khử trùng `msg_id` + đồng bộ `seq` `src/chat_router.hpp`, lưu trữ WAL `src/storage.hpp`. |
-| **Thành viên 4** | Lõi Client tự phục hồi `src/client_core.hpp` (Exponential Backoff + Jitter, Outbox retry), giao diện `src/client.cpp`, kiểm thử tích hợp `src/test_system.cpp` và vận hành Demo đa máy. |
+| **Thành viên 4** | Lõi Client tự phục hồi `src/client_core.hpp` (Exponential Backoff + Jitter, Outbox retry), giao diện gợi ý `/` + `Tab` `src/console_ui.hpp` & `src/client.cpp`, kiểm thử tích hợp `src/test_system.cpp` và vận hành Demo đa máy. |
 | **Thành viên 5** | Bộ giả lập lỗi mạng `src/fault_proxy.hpp` / `src/fault_proxy.cpp`, công cụ đo `src/benchmark.cpp`, xử lý thống kê & vẽ đồ thị `plots/plot.py`. |
 
 ---
