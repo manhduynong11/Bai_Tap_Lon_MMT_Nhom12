@@ -33,7 +33,7 @@ struct ServerConfig {
     std::int64_t reconnect_grace_ms = 60000;
     std::size_t history_limit_per_scope = 5000;
     std::size_t dedup_cache_per_user = 2048;
-    int password_hash_iterations = 2500;
+    int password_hash_iterations = 10000;
     std::string data_dir = "data";
     bool persist_to_disk = true;
     bool verbose = true;
@@ -54,6 +54,7 @@ struct ServerConfig {
         cfg.reconnect_grace_ms = j.value("reconnect_grace_ms", cfg.reconnect_grace_ms);
         cfg.history_limit_per_scope = j.value("history_limit_per_scope", cfg.history_limit_per_scope);
         cfg.dedup_cache_per_user = j.value("dedup_cache_per_user", cfg.dedup_cache_per_user);
+        cfg.password_hash_iterations = j.value("password_hash_iterations", cfg.password_hash_iterations);
         cfg.data_dir = j.value("data_dir", cfg.data_dir);
         cfg.persist_to_disk = j.value("persist_to_disk", cfg.persist_to_disk);
         return cfg;
@@ -84,6 +85,14 @@ public:
           last_recv_steady_ms(connected_steady_ms),
           last_ping_steady_ms(connected_steady_ms) {}
 
+    ~ClientConnection() {
+        close_socket_final();
+    }
+
+    bool is_closing() const {
+        return closing_atomic_.load(std::memory_order_acquire);
+    }
+
     bool enqueue_serialized(std::string frame_json, bool& overflow_out) {
         overflow_out = false;
         {
@@ -93,6 +102,7 @@ public:
             }
             if (out_queue_.size() >= max_outbound_queue) {
                 closing_ = true;
+                closing_atomic_.store(true, std::memory_order_release);
                 overflow_out = true;
                 out_cv_.notify_all();
             } else {
@@ -114,11 +124,18 @@ public:
         {
             std::lock_guard<std::mutex> lock(out_mu_);
             closing_ = true;
+            closing_atomic_.store(true, std::memory_order_release);
             out_cv_.notify_all();
         }
         bool expected = false;
         if (socket_shutdown_called_.compare_exchange_strong(expected, true)) {
             net_compat::shutdown_both(socket_fd);
+        }
+    }
+
+    void close_socket_final() {
+        bool expected = false;
+        if (socket_closed_.compare_exchange_strong(expected, true)) {
             net_compat::close_socket(socket_fd);
         }
     }
@@ -194,7 +211,9 @@ private:
     std::condition_variable out_cv_;
     std::deque<std::string> out_queue_;
     bool closing_ = false;
+    std::atomic<bool> closing_atomic_{false};
     std::atomic<bool> socket_shutdown_called_{false};
+    std::atomic<bool> socket_closed_{false};
 };
 
 class ChatServerEngine {
@@ -287,14 +306,15 @@ public:
             c->force_shutdown_socket();
         }
 
-        std::vector<std::thread> workers;
+        std::unordered_map<std::uint64_t, std::thread> workers;
         {
             std::lock_guard<std::mutex> lock(workers_mu_);
             workers.swap(worker_threads_);
+            finished_conn_ids_.clear();
         }
-        for (auto& t : workers) {
-            if (t.joinable()) {
-                t.join();
+        for (auto& kv : workers) {
+            if (kv.second.joinable()) {
+                kv.second.join();
             }
         }
     }
@@ -336,7 +356,7 @@ private:
             net_compat::set_tcp_nodelay(client_sock, cfg_.tcp_nodelay);
             net_compat::set_keepalive(client_sock, true);
             // Short recv timeout so reader thread periodically checks socket state cleanly
-            net_compat::set_recv_timeout_ms(client_sock, 500);
+            net_compat::set_recv_timeout_ms(client_sock, 100);
             net_compat::set_send_timeout_ms(client_sock, 5000);
 
             const std::uint64_t cid = next_conn_id_.fetch_add(1);
@@ -352,7 +372,32 @@ private:
             log_info("Accepted conn#" + std::to_string(cid) + " from " + peer);
 
             std::lock_guard<std::mutex> wlock(workers_mu_);
-            worker_threads_.emplace_back(&ChatServerEngine::connection_lifecycle, this, conn);
+            worker_threads_.emplace(
+                cid, std::thread(&ChatServerEngine::connection_lifecycle, this, conn));
+        }
+    }
+
+    void reap_finished_workers() {
+        std::vector<std::thread> done_threads;
+        {
+            std::lock_guard<std::mutex> lock(workers_mu_);
+            if (finished_conn_ids_.empty()) {
+                return;
+            }
+            done_threads.reserve(finished_conn_ids_.size());
+            for (const auto cid : finished_conn_ids_) {
+                auto it = worker_threads_.find(cid);
+                if (it != worker_threads_.end()) {
+                    done_threads.push_back(std::move(it->second));
+                    worker_threads_.erase(it);
+                }
+            }
+            finished_conn_ids_.clear();
+        }
+        for (auto& t : done_threads) {
+            if (t.joinable()) {
+                t.join();
+            }
         }
     }
 
@@ -361,12 +406,15 @@ private:
             conn->writer_loop(frames_out_);
         });
 
-        while (running_.load()) {
+        while (running_.load() && !conn->is_closing()) {
             std::string raw_frame;
             std::string err;
             const protocol::ReceiveStatus st =
                 protocol::recv_frame(conn->socket_fd, raw_frame, &err);
             if (st == protocol::ReceiveStatus::Timeout) {
+                if (!running_.load() || conn->is_closing()) {
+                    break;
+                }
                 continue;
             }
             if (st != protocol::ReceiveStatus::Ok) {
@@ -394,6 +442,7 @@ private:
         if (writer.joinable()) {
             writer.join();
         }
+        conn->close_socket_final();
 
         // Remove from active connections map
         const std::string user = conn->username();
@@ -420,6 +469,11 @@ private:
                          " (" + reason + ")");
                 broadcast_presence(user, auth_rbac::presence_to_string(new_state), reason);
             }
+        }
+
+        {
+            std::lock_guard<std::mutex> lock(workers_mu_);
+            finished_conn_ids_.push_back(conn->conn_id);
         }
     }
 
@@ -501,7 +555,7 @@ private:
                     res.error_code, res.message, env.msg_id));
                 return true;
             }
-            bind_user_connection(env.sender, conn, res.replaced_conn_id);
+            conn->set_authenticated_user(env.sender);
             resumed_sessions_.fetch_add(1, std::memory_order_relaxed);
 
             const nlohmann::json last_seq =
@@ -527,11 +581,13 @@ private:
                 {"missed_messages", missed_total},
                 {"sync_batches", sync_batches.size()}
             };
+            // Enqueue RESUME_OK and SYNC_BATCH before publishing conn into user_conn_
+            // so live broadcasts never jump ahead of delta synchronization.
             enqueue_to_conn(conn, ok);
-
             for (const auto& batch : sync_batches) {
                 enqueue_to_conn(conn, batch);
             }
+            bind_user_connection(env.sender, conn, res.replaced_conn_id);
 
             log_info("User '" + env.sender + "' resumed session on conn#" +
                      std::to_string(conn->conn_id) + " (synced " +
@@ -871,6 +927,8 @@ private:
                 log_info("Reconnect grace expired for '" + u + "' -> OFFLINE");
                 broadcast_presence(u, "OFFLINE", "GRACE_EXPIRED");
             }
+
+            reap_finished_workers();
         }
     }
 
@@ -889,7 +947,8 @@ private:
     std::unordered_map<std::string, std::uint64_t> user_conn_;
 
     std::mutex workers_mu_;
-    std::vector<std::thread> worker_threads_;
+    std::unordered_map<std::uint64_t, std::thread> worker_threads_;
+    std::vector<std::uint64_t> finished_conn_ids_;
     std::thread accept_thread_;
     std::thread watchdog_thread_;
 

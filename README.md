@@ -2,10 +2,10 @@
 
 Dự án Bài tập lớn học phần **Mạng máy tính (ET4230 – Bản cập nhật 10/2026)** thực hiện **Đề 12: Ứng dụng chat đa người dùng qua socket** trên nền tảng **C++17 + Winsock2** (tương thích chéo POSIX), thiết kế theo kiến trúc hệ thống phân tán thực tế:
 
-- **TCP Length-Prefixed Framing (`[4-byte Big-Endian Length] + [UTF-8 JSON Envelope]`):** Chống dính gói (TCP coalescing) và phân mảnh gói (TCP fragmentation khi vượt ngưỡng `MSS = 1460 B`), kèm kiểm tra toàn vẹn **`CRC-32`** tầng ứng dụng.
-- **Server đa luồng chống nghẽn Slow Consumer:** Tách biệt luồng đọc/ghi kết hợp **Per-Client Bounded Outbound Queue (`max = 1024` frames)** và cơ chế **Backpressure**.
-- **Bảo mật & Phân quyền RBAC:** Băm mật khẩu bằng **Salted Iterated SHA-256**, cấp `session_token` 128-bit, phân quyền phòng chat (`OWNER` / `ADMIN` / `MEMBER` + `SYS_ADMIN`) hỗ trợ phòng kín (`private`), `INVITE`, `KICK`, `MUTE` / `UNMUTE`, `SET_ADMIN`, `REVOKE_ADMIN`.
-- **Chịu lỗi mạng & Khôi phục phiên tự động:** Phát hiện kết nối nửa mở (**Half-Open TCP**) bằng **Application Heartbeat (`PING`/`PONG`)**, giữ phiên trong `Grace Period (60s)`, chống nhân đôi tin bằng **Idempotency Cache (`msg_id` + `SERVER_ACK`)**, tự động kết nối lại với **Exponential Backoff + Jitter** và đồng bộ bù tin nhắn nhỡ qua **`SESSION_RESUME` $\rightarrow$ `SYNC_BATCH` (`seq`)**.
+- **TCP Length-Prefixed Framing (`[4-byte Big-Endian Length] + [UTF-8 JSON Envelope]`):** Gửi nguyên khối 1 buffer (header + payload) chống dính gói (TCP coalescing), chịu trễ giữa khung (`mid-frame stall tolerance 5s`) chống cắt gói (TCP fragmentation), kèm kiểm tra toàn vẹn **`CRC-32`** tầng ứng dụng.
+- **Server đa luồng chống nghẽn Slow Consumer:** Tách biệt luồng đọc/ghi kết hợp **Per-Client Bounded Outbound Queue (`max = 1024` frames)**, cơ chế **Backpressure**, đóng socket an toàn không race condition và thu hồi luồng worker đã kết thúc (`reap_finished_workers`).
+- **Bảo mật & Phân quyền RBAC:** Băm mật khẩu bằng **Salted Iterated SHA-256 (10.000 vòng, mặc định trong `configs/server.json`)**, cấp `session_token` 128-bit, phân quyền phòng chat (`OWNER` / `ADMIN` / `MEMBER` + `SYS_ADMIN`) hỗ trợ phòng kín (`private`), `INVITE`, `KICK`, `MUTE` / `UNMUTE`, `SET_ADMIN`, `REVOKE_ADMIN`.
+- **Chịu lỗi mạng & Khôi phục phiên tự động hai chiều:** Phát hiện kết nối nửa mở (**Half-Open TCP**) bằng **Application Heartbeat (`PING`/`PONG`)** có Watchdog ở **cả Server và Client**, giữ phiên trong `Grace Period (60s)`, chống nhân đôi tin bằng **Idempotency Cache (`msg_id` + `SERVER_ACK`)**, tự động kết nối lại với **Exponential Backoff + Jitter** và đồng bộ bù nghiêm ngặt theo thứ tự `RESUME_OK -> SYNC_BATCH -> live`.
 
 ---
 
@@ -68,11 +68,14 @@ Các lệnh tương tác tiêu biểu trong `client.exe`:
 ## 4. Tái lập Toàn bộ 04 Kịch bản Thực nghiệm & Vẽ Biểu đồ (5 Seeds)
 
 ```powershell
-# Bước 1: Chạy thực nghiệm tự động trên socket thật cho cả 4 kịch bản x 5 seeds (101..105)
-.\build\benchmark.exe --kb ALL --seeds 5 --results-dir results
+# Bước 1: Chạy thực nghiệm tự động trên socket thật (đọc tham số từ configs/benchmark.json)
+.\build\benchmark.exe --config configs/benchmark.json --kb ALL --seeds 5 --results-dir results
 
-# (Hoặc chạy nhanh kịch bản nhỏ trong lúc bảo vệ, ví dụ chỉ KB1 với 3 seeds:
-#  .\build\benchmark.exe --kb 1 --seeds 3 --results-dir results)
+# (Tùy chọn chạy nhanh 1 kịch bản khi bảo vệ:
+#  .\build\benchmark.exe --config configs/benchmark.json --kb 1 --seeds 3 --results-dir results)
+
+# (Tùy chọn đo thực tế giữa 2 máy LAN cho KB1/KB2 khi Máy A đang chạy server.exe:
+#  .\build\benchmark.exe --config configs/benchmark.json --kb 2 --seeds 3 --remote-host 192.168.1.10 --remote-port 9000)
 
 # Bước 2: Tạo môi trường Python (lần đầu) và vẽ toàn bộ biểu đồ có Error Bars (±1 SD)
 python -m venv .venv
@@ -83,6 +86,23 @@ python -m venv .venv
 Kết quả sinh ra gồm:
 - Dữ liệu thô: `results/kb1_scalability.csv`, `results/kb2_payload_nagle.csv`, `results/kb3_network_impairment.csv`, `results/kb4_heartbeat_recovery.csv` và bảng tổng hợp `results/SUMMARY_STATS.md`.
 - Biểu đồ khoa học: `plots/kb1_scalability.png`, `plots/kb2_payload_nagle.png`, `plots/kb3_network_impairment.png`, `plots/kb4_heartbeat_recovery.png`.
+
+### 4.1. Cấu hình Môi trường Đo & Công thức Chỉ tiêu
+
+- **Môi trường kiểm thử thực tế:**
+  - Hệ điều hành: Windows 11 (`Microsoft Windows NT 10.0.26200.0`, 64-bit).
+  - CPU: `Intel64 Family 6 Model 141 Stepping 1` (12 logical processors).
+  - Trình biên dịch C++: MinGW-W64 `g++ 12.1.0` (`-std=c++17 -O2 -Wall -Wextra -lws2_32`), Winsock 2.2; tự động nạp động `winmm.dll` (`timeBeginPeriod(1)`) trong `benchmark.exe` và `fault_proxy.exe` để đạt độ phân giải timer `1 ms`.
+  - Môi trường Python phân tích/vẽ đồ thị: `Python 3.14.0`, `pandas 3.1.2`, `matplotlib 3.11.2`.
+- **Công thức tính các chỉ tiêu chính:**
+  - **Thông lượng chiều ra (`outbound_throughput_mps`, msg/s):** $R_{\text{out}} = N_{\text{delivered}} / T_{\text{run}}$ (trong đó $T_{\text{run}}$ đo bằng `std::chrono::steady_clock`).
+  - **Application Goodput (`goodput_kbps` / `goodput_mbps`):** $G_{\text{KB/s}} = (N_{\text{delivered}} \cdot L_{\text{payload}}) / (1024 \cdot T_{\text{run}})$ và $G_{\text{Mbps}} = (8 \cdot N_{\text{delivered}} \cdot L_{\text{payload}}) / (10^6 \cdot T_{\text{run}})$.
+  - **Hiệu suất đóng khung (`framing_efficiency_pct`, %):** $\eta = 100 \times L_{\text{payload}} / (4 + L_{\text{json\_envelope}})$.
+  - **Tỷ lệ giao tin (`mdr_raw_pct`, `mdr_final_pct`, %):** $\text{MDR}_{\text{raw}} = 100 \times N_{\text{first\_try}} / N_{\text{expected}}$; $\text{MDR}_{\text{final}} = 100 \times (N_{\text{final}} - N_{\text{app\_dup}}) / N_{\text{expected}}$.
+  - **Tỷ lệ trùng tin ứng dụng (`duplicate_rate_pct`, %):** $D = 100 \times N_{\text{app\_dup}} / \max(1, N_{\text{final}})$ (đo trực tiếp theo cặp `(bot, scope, seq)` và kèm 2 cột độc lập `server_dedup_hits`, `client_filtered_dups`).
+  - **Thời gian phát hiện lỗi (`detect_time_mean_ms`, ms):** Khoảng thời gian đơn điệu từ lúc tiêm sự cố (`fault_injected_us`) tới khi observer nhận `PRESENCE_EVENT (status="RECONNECTING")`.
+  - **Thời gian khôi phục (`recover_time_mean_ms`, ms):** Khoảng thời gian từ lúc mở lại mạng tới khi `SESSION_RESUME` nhận `RESUME_OK`.
+  - **Chi phí Heartbeat chuẩn hóa (`pings_per_conn_sec`):** Tổng gói `PING` do Server phát chia cho tích phân kết nối hoạt động (`active_connections × dt_s`) trong cửa sổ đo.
 
 ---
 
@@ -103,7 +123,8 @@ Kết quả sinh ra gồm:
 - **Thư viện mã nguồn mở kế thừa:** `src/json.hpp` sử dụng thư viện [nlohmann/json](https://github.com/nlohmann/json) (MIT License).
 - **Khai báo sử dụng AI hỗ trợ:** Nhóm có sử dụng trợ lý AI làm công cụ hỗ trợ rà soát kiến trúc, gợi ý mẫu mã nguồn và script vẽ biểu đồ; toàn bộ cơ chế giao thức, mã nguồn, bài kiểm thử và số liệu đo thực tế trên socket đều được nhóm kiểm tra, biên dịch, chạy thực nghiệm thực tế và chịu trách nhiệm bảo vệ.
 - **Tài liệu tham khảo chính:**
-  1. J. F. Kurose, K. W. Ross, *Computer Networking: A Top-Down Approach*, 8th Edition, Pearson.
-  2. W. R. Stevens, B. Fenner, A. M. Rudoff, *UNIX Network Programming, Volume 1: The Sockets Networking API*, 3rd Edition.
-  3. Microsoft Docs, *Windows Sockets 2 (Winsock) Reference* (`winsock2.h`, `TCP_NODELAY`, `SO_LINGER`, `SO_RCVTIMEO`).
-  4. RFC 896 (J. Nagle, *Congestion Control in IP/TCP Internetworks*) & RFC 6234 (*US Secure Hash Algorithms SHA-256*).
+  1. Giáo trình / Bài giảng học phần *Mạng máy tính (ET4230)*, Trường Điện – Điện tử, Đại học Bách khoa Hà Nội.
+  2. J. F. Kurose, K. W. Ross, *Computer Networking: A Top-Down Approach*, 8th Edition, Pearson.
+  3. W. R. Stevens, B. Fenner, A. M. Rudoff, *UNIX Network Programming, Volume 1: The Sockets Networking API*, 3rd Edition.
+  4. Microsoft Docs, *Windows Sockets 2 (Winsock) Reference* (`winsock2.h`, `TCP_NODELAY`, `SO_LINGER`, `SO_RCVTIMEO`).
+  5. RFC 9293 (*Transmission Control Protocol (TCP)*), RFC 896 (J. Nagle, *Congestion Control in IP/TCP Internetworks*) & RFC 6234 (*US Secure Hash Algorithms SHA-256*).

@@ -9,6 +9,7 @@
   "reconnect_grace_ms": 60000,
   "history_limit_per_scope": 5000,
   "dedup_cache_per_user": 2048,
+  "password_hash_iterations": 10000,
   "data_dir": "data",
   "persist_to_disk": true
 }

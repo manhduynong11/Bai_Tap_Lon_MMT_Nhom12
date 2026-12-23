@@ -195,7 +195,7 @@ inline std::string random_hex(std::size_t num_bytes) {
 
 inline std::string hash_password(const std::string& password,
                                  const std::string& salt_hex,
-                                 int iterations = 2500) {
+                                 int iterations = 10000) {
     if (iterations < 1) {
         iterations = 1;
     }

@@ -12,6 +12,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #else
 #include <arpa/inet.h>
 #include <cerrno>
@@ -273,5 +274,57 @@ inline std::string peer_address_string(Socket socket) {
     }
     return std::string(ip_buf) + ":" + std::to_string(ntohs(addr.sin_port));
 }
+
+class ScopedHighResTimer {
+public:
+    explicit ScopedHighResTimer(unsigned int period_ms = 1)
+#ifdef _WIN32
+        : period_ms_(period_ms)
+#endif
+    {
+#ifdef _WIN32
+        winmm_module_ = LoadLibraryA("winmm.dll");
+        if (winmm_module_ != nullptr) {
+            using TimePeriodFn = UINT(WINAPI*)(UINT);
+            void* raw_begin = reinterpret_cast<void*>(
+                GetProcAddress(winmm_module_, "timeBeginPeriod"));
+            end_fn_ = reinterpret_cast<void*>(
+                GetProcAddress(winmm_module_, "timeEndPeriod"));
+            if (raw_begin != nullptr && end_fn_ != nullptr) {
+                auto begin_fn = reinterpret_cast<TimePeriodFn>(raw_begin);
+                if (begin_fn(period_ms_) == 0) {
+                    active_ = true;
+                }
+            }
+        }
+#else
+        (void)period_ms;
+#endif
+    }
+
+    ~ScopedHighResTimer() {
+#ifdef _WIN32
+        if (active_ && end_fn_ != nullptr) {
+            using TimePeriodFn = UINT(WINAPI*)(UINT);
+            auto end_fn = reinterpret_cast<TimePeriodFn>(end_fn_);
+            end_fn(period_ms_);
+        }
+        if (winmm_module_ != nullptr) {
+            FreeLibrary(winmm_module_);
+        }
+#endif
+    }
+
+    ScopedHighResTimer(const ScopedHighResTimer&) = delete;
+    ScopedHighResTimer& operator=(const ScopedHighResTimer&) = delete;
+
+private:
+#ifdef _WIN32
+    unsigned int period_ms_ = 1;
+    HMODULE winmm_module_ = nullptr;
+    void* end_fn_ = nullptr;
+    bool active_ = false;
+#endif
+};
 
 }  // namespace net_compat

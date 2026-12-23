@@ -55,32 +55,32 @@ def plot_kb1(results_dir: Path, plots_dir: Path) -> None:
         axes[0].errorbar(
             sub["clients"], sub["out_mps_mean"], yerr=sub["out_mps_std"],
             marker=m, color=c, capsize=4, linewidth=2,
-            label=f"Quy mo phong M = {rsize} nguoi"
+            label=f"Quy mô phòng M = {rsize}"
         )
         axes[1].errorbar(
             sub["clients"], sub["p95_mean"], yerr=sub["p95_std"],
             marker=m, color=c, capsize=4, linewidth=2,
-            label=f"P95 Latency (M = {rsize})"
+            label=f"P95 (M = {rsize})"
         )
         axes[1].errorbar(
             sub["clients"], sub["mean_lat"], yerr=sub["mean_lat_std"],
             marker=m, color=c, capsize=3, linewidth=1.3, linestyle="--",
-            label=f"Mean Latency (M = {rsize})"
+            label=f"Trung bình (M = {rsize})"
         )
 
-    axes[0].set_title("KB1-A: Thong luong tin nhan chieu ra theo So Client & Quy mo phong")
-    axes[0].set_xlabel("So client dong thoi N (clients)")
-    axes[0].set_ylabel("Thong luong tin nhan phat (msg/s)")
+    axes[0].set_title("KB1-A: Thông lượng chiều ra theo N & M")
+    axes[0].set_xlabel("Số client đồng thời N (clients)")
+    axes[0].set_ylabel("Thông lượng tin nhắn phát (msg/s)")
     axes[0].legend()
 
-    axes[1].set_title("KB1-B: Do tre dau-cuoi (Mean & P95) theo Tai dong thoi")
-    axes[1].set_xlabel("So client dong thoi N (clients)")
-    axes[1].set_ylabel("Do tre End-to-End (ms)")
+    axes[1].set_title("KB1-B: Độ trễ đầu-cuối (Mean & P95)")
+    axes[1].set_xlabel("Số client đồng thời N (clients)")
+    axes[1].set_ylabel("Độ trễ End-to-End (ms)")
     axes[1].set_ylim(bottom=0)
     axes[1].legend()
 
-    fig.suptitle("Kich ban 1: Kha nang mo rong & He so khuech dai Broadcast (5 seeds, Mean ± 1 SD)", fontweight="bold")
-    fig.tight_layout()
+    fig.suptitle("Kịch bản 1: Mở rộng tải & Khuếch đại Broadcast (5 seeds, Mean ± 1 SD)", fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     out_file = plots_dir / "kb1_scalability.png"
     fig.savefig(out_file)
     plt.close(fig)
@@ -106,8 +106,8 @@ def plot_kb2(results_dir: Path, plots_dir: Path) -> None:
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
     styles = {
-        1: ("TCP_NODELAY = 1 (Tat Nagle)", "o", "#1f77b4"),
-        0: ("TCP_NODELAY = 0 (Bat Nagle)", "s", "#ff7f0e"),
+        1: ("TCP_NODELAY = 1 (Tắt Nagle)", "o", "#1f77b4"),
+        0: ("TCP_NODELAY = 0 (Bật Nagle)", "s", "#ff7f0e"),
     }
 
     for nd, sub in grp.groupby("tcp_nodelay"):
@@ -128,21 +128,21 @@ def plot_kb2(results_dir: Path, plots_dir: Path) -> None:
         )
 
     axes[0].set_xscale("log", base=2)
-    axes[0].set_title("KB2-A: Goodput ung dung theo Kich thuoc thong diep")
-    axes[0].set_xlabel("Kich thuoc Payload (KiB - thang log2, MSS ≈ 1.43 KiB)")
+    axes[0].set_title("KB2-A: Goodput ứng dụng theo cỡ Payload")
+    axes[0].set_xlabel("Kích thước Payload (KiB - log2, MSS ≈ 1,43 KiB)")
     axes[0].set_ylabel("Application Goodput (Mbps)")
-    axes[0].axvline(1460.0 / 1024.0, color="gray", linestyle=":", label="Nguong Ethernet MSS (1460 B)")
-    axes[0].legend()
+    axes[0].axvline(1460.0 / 1024.0, color="gray", linestyle=":", label="Ngưỡng Ethernet MSS (1460 B)")
+    axes[0].legend(fontsize=8)
 
     axes[1].set_xscale("log", base=2)
-    axes[1].set_title("KB2-B: Anh huong cua Nagle's Algorithm & Phan manh TCP len Do tre")
-    axes[1].set_xlabel("Kich thuoc Payload (KiB - thang log2)")
-    axes[1].set_ylabel("Do tre End-to-End (ms)")
-    axes[1].axvline(1460.0 / 1024.0, color="gray", linestyle=":", label="Nguong Ethernet MSS (1460 B)")
+    axes[1].set_title("KB2-B: Độ trễ theo Nagle & cỡ Payload")
+    axes[1].set_xlabel("Kích thước Payload (KiB - log2)")
+    axes[1].set_ylabel("Độ trễ End-to-End (ms)")
+    axes[1].axvline(1460.0 / 1024.0, color="gray", linestyle=":", label="Ngưỡng Ethernet MSS (1460 B)")
     axes[1].legend(fontsize=8)
 
-    fig.suptitle("Kich ban 2: Co thong diep, Phan manh TCP & Thuat toan Nagle (5 seeds, Mean ± 1 SD)", fontweight="bold")
-    fig.tight_layout()
+    fig.suptitle("Kịch bản 2: Cỡ thông điệp, Framing & Thuật toán Nagle (5 seeds, Mean ± 1 SD)", fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     out_file = plots_dir / "kb2_payload_nagle.png"
     fig.savefig(out_file)
     plt.close(fig)
@@ -179,7 +179,7 @@ def plot_kb3(results_dir: Path, plots_dir: Path) -> None:
         axes[1].errorbar(
             sub["one_way_delay_ms"], sub["raw_mean"], yerr=sub["raw_std"],
             marker="x", color=col, capsize=3, linewidth=1.5, linestyle="--",
-            label=f"Truoc khoi phuc ({pct_lbl})"
+            label=f"Trước khôi phục ({pct_lbl})"
         )
         axes[1].errorbar(
             sub["one_way_delay_ms"], sub["fin_mean"], yerr=sub["fin_std"],
@@ -187,20 +187,20 @@ def plot_kb3(results_dir: Path, plots_dir: Path) -> None:
             label=f"Sau SESSION_RESUME ({pct_lbl})"
         )
 
-    axes[0].set_title("KB3-A: Do tre P95 theo Do tre mang & Ty le dut ket noi")
-    axes[0].set_xlabel("Do tre duong truyen 1 chieu gia lap (ms)")
-    axes[0].set_ylabel("Do tre End-to-End P95 (ms)")
+    axes[0].set_title("KB3-A: Độ trễ P95 theo trễ mạng & đứt kết nối")
+    axes[0].set_xlabel("Độ trễ đường truyền 1 chiều giả lập (ms)")
+    axes[0].set_ylabel("Độ trễ End-to-End P95 (ms)")
     axes[0].set_ylim(bottom=0)
     axes[0].legend()
 
-    axes[1].set_title("KB3-B: Ty le gui thanh cong Truoc vs Sau Khoi phuc (Delta Sync)")
-    axes[1].set_xlabel("Do tre duong truyen 1 chieu gia lap (ms)")
-    axes[1].set_ylabel("Ty le giao tin thanh cong (%)")
+    axes[1].set_title("KB3-B: Tỷ lệ giao tin Trước vs Sau khôi phục")
+    axes[1].set_xlabel("Độ trễ đường truyền 1 chiều giả lập (ms)")
+    axes[1].set_ylabel("Tỷ lệ giao tin thành công (%)")
     axes[1].set_ylim(0, 105)
     axes[1].legend(fontsize=8)
 
-    fig.suptitle("Kich ban 3: Suy hao duong truyen & Kha nang chong mat tin (5 seeds, Mean ± 1 SD)", fontweight="bold")
-    fig.tight_layout()
+    fig.suptitle("Kịch bản 3: Suy hao đường truyền & Khôi phục đồng bộ bù (5 seeds, Mean ± 1 SD)", fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     out_file = plots_dir / "kb3_network_impairment.png"
     fig.savefig(out_file)
     plt.close(fig)
@@ -214,73 +214,82 @@ def plot_kb4(results_dir: Path, plots_dir: Path) -> None:
         return
 
     df = pd.read_csv(csv_path)
+    ping_col = "pings_per_conn_sec" if "pings_per_conn_sec" in df.columns else "control_pings_per_sec"
     grp = df.groupby(["fault_mode", "hb_timeout_ms", "hb_interval_ms"], as_index=False).agg(
         det_mean=("detect_time_mean_ms", "mean"),
         det_std=("detect_time_mean_ms", "std"),
         rec_mean=("recover_time_mean_ms", "mean"),
         rec_std=("recover_time_mean_ms", "std"),
-        pings_mean=("control_pings_per_sec", "mean"),
-        pings_std=("control_pings_per_sec", "std"),
+        pings_mean=(ping_col, "mean"),
+        pings_std=(ping_col, "std"),
         mdr_mean=("mdr_final_pct", "mean"),
     ).fillna(0.0)
 
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.8))
     mode_styles = {
-        "abrupt_rst": ("Abrupt TCP RST (OS bao loi ngay)", "o", "#1f77b4"),
-        "half_open_blackhole": ("Half-Open Blackhole (Can Heartbeat)", "s", "#d62728"),
+        "abrupt_rst": ("Abrupt TCP RST (OS báo lỗi ngay)", "o", "#1f77b4"),
+        "half_open_blackhole": ("Half-Open Blackhole (Cần Heartbeat)", "s", "#d62728"),
     }
 
     for mode, sub in grp.groupby("fault_mode"):
         sub = sub.sort_values("hb_timeout_ms")
         lbl, mk, col = mode_styles.get(mode, (mode, "^", "#2ca02c"))
-        x_labels = [f"{int(r.hb_interval_ms)}/{int(r.hb_timeout_ms)}" for _, r in sub.iterrows()]
         axes[0].errorbar(
             sub["hb_timeout_ms"], sub["det_mean"], yerr=sub["det_std"],
             marker=mk, color=col, capsize=4, linewidth=2, label=lbl
         )
 
-    # Theoretical reference band for Half-Open detection: [T_to, T_to + T_hb]
+    # Exact theoretical reference band for Half-Open detection: [T_to - T_hb, T_to + 100ms]
+    # because last_recv is refreshed at each PONG (phase in [0, T_hb)) and watchdog polls every 100ms.
     bh = grp[grp["fault_mode"] == "half_open_blackhole"].sort_values("hb_timeout_ms")
     if not bh.empty:
         axes[0].fill_between(
             bh["hb_timeout_ms"],
-            bh["hb_timeout_ms"],
-            bh["hb_timeout_ms"] + bh["hb_interval_ms"],
-            color="#d62728", alpha=0.12,
-            label="Dai ly thuyet Half-Open [T_to, T_to + T_hb]"
+            (bh["hb_timeout_ms"] - bh["hb_interval_ms"]).clip(lower=0),
+            bh["hb_timeout_ms"] + 100.0,
+            color="#d62728", alpha=0.14,
+            label="Dải lý thuyết Half-Open [T_to - T_hb, T_to + 100ms]"
         )
 
-    axes[0].set_title("KB4-A: Thoi gian phat hien mat ket noi (T_detect) vs Ly thuyet")
-    axes[0].set_xlabel("Nguong Heartbeat Timeout T_to (ms)")
-    axes[0].set_ylabel("Thoi gian phat hien T_detect (ms)")
+    axes[0].set_title("KB4-A: Thời gian phát hiện lỗi (T_detect) vs Lý thuyết")
+    axes[0].set_xlabel("Ngưỡng Heartbeat Timeout T_to (ms)")
+    axes[0].set_ylabel("Thời gian phát hiện T_detect (ms)")
+    axes[0].set_ylim(bottom=0)
     axes[0].legend(fontsize=8)
 
-    # Right panel: Control overhead (pings/sec) vs Detection Time trade-off on Half-Open
+    # Right panel: True engineering trade-off — Normalized PING cost vs Detection Time (T_detect)
     if not bh.empty:
         ax2 = axes[1]
         ax2_r = ax2.twinx()
         l1 = ax2.errorbar(
             bh["hb_interval_ms"], bh["pings_mean"], yerr=bh["pings_std"],
             marker="^", color="#9467bd", capsize=4, linewidth=2,
-            label="Chi phi goi PING (frames/s)"
+            label="Chi phí PING chuẩn hóa (gói/kết nối/s)"
         )
         l2 = ax2_r.errorbar(
-            bh["hb_interval_ms"], bh["rec_mean"], yerr=bh["rec_std"],
-            marker="D", color="#2ca02c", capsize=4, linewidth=2, linestyle="--",
-            label="Thoi gian Resume & Sync T_recover (ms)"
+            bh["hb_interval_ms"], bh["det_mean"], yerr=bh["det_std"],
+            marker="s", color="#d62728", capsize=4, linewidth=2, linestyle="--",
+            label="Thời gian phát hiện T_detect (ms)"
         )
-        ax2.set_title("KB4-B: Danh doi Chi phi Heartbeat vs Thoi gian Khoi phuc Phien")
-        ax2.set_xlabel("Chu ky gui Heartbeat T_hb (ms)")
-        ax2.set_ylabel("Chi phi dieu khien Server PING (frames/s)", color="#9467bd")
-        ax2_r.set_ylabel("Thoi gian khoi phuc phien T_recover (ms)", color="#2ca02c")
+        ax2.set_title("KB4-B: Đánh đổi Chi phí PING vs T_detect")
+        ax2.set_xlabel("Chu kỳ gửi Heartbeat T_hb (ms)")
+        y_left_lbl = (
+            "Chi phí PING chuẩn hóa (gói/kết nối/s)"
+            if ping_col == "pings_per_conn_sec"
+            else "Chi phí gói PING (gói/s)"
+        )
+        ax2.set_ylabel(y_left_lbl, color="#9467bd")
+        ax2_r.set_ylabel("Thời gian phát hiện T_detect (ms)", color="#d62728")
         ax2_r.grid(False)
+        ax2.set_ylim(bottom=0)
+        ax2_r.set_ylim(bottom=0)
 
         lines = [l1, l2]
         labels = [l.get_label() for l in lines]
-        ax2.legend(lines, labels, loc="upper right", fontsize=8)
+        ax2.legend(lines, labels, loc="upper center", fontsize=8)
 
-    fig.suptitle("Kich ban 4: Phat hien Half-Open TCP & Khoi phuc phien (5 seeds, Mean ± 1 SD)", fontweight="bold")
-    fig.tight_layout()
+    fig.suptitle("Kịch bản 4: Phát hiện Half-Open TCP & Đánh đổi Heartbeat (5 seeds, Mean ± 1 SD)", fontweight="bold")
+    fig.tight_layout(rect=(0, 0, 1, 0.95))
     out_file = plots_dir / "kb4_heartbeat_recovery.png"
     fig.savefig(out_file)
     plt.close(fig)
@@ -288,7 +297,7 @@ def plot_kb4(results_dir: Path, plots_dir: Path) -> None:
 
 
 def export_summary_table(results_dir: Path) -> None:
-    summary_lines = ["# Tong hop Thong ke Ket qua Thuc nghiem (5 Seeds: Mean ± SD)\n"]
+    summary_lines = ["# Tổng hợp Thống kê Kết quả Thực nghiệm (5 Seeds: Mean ± SD)\n"]
 
     for fname, group_cols, metric_cols in [
         ("kb1_scalability.csv", ["room_size", "clients"],
@@ -296,17 +305,19 @@ def export_summary_table(results_dir: Path) -> None:
         ("kb2_payload_nagle.csv", ["tcp_nodelay", "payload_bytes"],
          ["goodput_mbps", "e2e_lat_mean_ms", "e2e_lat_p95_ms", "framing_efficiency_pct"]),
         ("kb3_network_impairment.csv", ["drop_rate", "one_way_delay_ms"],
-         ["mdr_raw_pct", "mdr_final_pct", "duplicate_rate_pct", "e2e_lat_p95_ms"]),
+         ["mdr_raw_pct", "mdr_final_pct", "duplicate_rate_pct", "e2e_lat_p95_ms",
+          "server_dedup_hits", "client_filtered_dups"]),
         ("kb4_heartbeat_recovery.csv", ["fault_mode", "hb_interval_ms", "hb_timeout_ms"],
-         ["detect_time_mean_ms", "recover_time_mean_ms", "mdr_final_pct", "control_pings_per_sec"]),
+         ["detect_time_mean_ms", "recover_time_mean_ms", "mdr_final_pct", "pings_per_conn_sec"]),
     ]:
         fpath = results_dir / fname
         if not fpath.exists():
             continue
         df = pd.read_csv(fpath)
+        active_metrics = [m for m in metric_cols if m in df.columns]
         summary_lines.append(f"\n## {fname}\n")
-        header = "| " + " | ".join(group_cols + [f"{m} (Mean ± SD)" for m in metric_cols]) + " |"
-        sep = "| " + " | ".join(["---"] * (len(group_cols) + len(metric_cols))) + " |"
+        header = "| " + " | ".join(group_cols + [f"{m} (Mean ± SD)" for m in active_metrics]) + " |"
+        sep = "| " + " | ".join(["---"] * (len(group_cols) + len(active_metrics))) + " |"
         summary_lines.append(header)
         summary_lines.append(sep)
 
@@ -314,7 +325,7 @@ def export_summary_table(results_dir: Path) -> None:
             if not isinstance(keys, tuple):
                 keys = (keys,)
             row_cells = [str(k) for k in keys]
-            for m in metric_cols:
+            for m in active_metrics:
                 mean_v = sub[m].mean()
                 std_v = sub[m].std() if len(sub) > 1 else 0.0
                 row_cells.append(f"{mean_v:.2f} ± {std_v:.2f}")

@@ -26,6 +26,7 @@ struct ProxyConfig {
     int one_way_delay_ms = 0;
     int jitter_ms = 0;
     double chunk_drop_conn_prob = 0.0;  // Probability per forwarded burst of abrupt TCP RST
+    bool tcp_nodelay = true;
     unsigned int seed = 101;
 };
 
@@ -148,7 +149,7 @@ public:
 
 private:
     struct DelayedChunk {
-        std::int64_t release_steady_ms = 0;
+        std::int64_t release_steady_us = 0;
         std::string bytes;
     };
 
@@ -198,8 +199,8 @@ private:
                 continue;
             }
 
-            net_compat::set_tcp_nodelay(c_sock, true);
-            net_compat::set_tcp_nodelay(s_sock, true);
+            net_compat::set_tcp_nodelay(c_sock, cfg_.tcp_nodelay);
+            net_compat::set_tcp_nodelay(s_sock, cfg_.tcp_nodelay);
             net_compat::set_recv_timeout_ms(c_sock, 200);
             net_compat::set_recv_timeout_ms(s_sock, 200);
 
@@ -239,13 +240,14 @@ private:
                 {
                     std::unique_lock<std::mutex> lock(q_mu);
                     if (delay_q.empty()) {
-                        q_cv.wait_for(lock, std::chrono::milliseconds(50));
+                        q_cv.wait_for(lock, std::chrono::milliseconds(20));
                         continue;
                     }
-                    const std::int64_t now_ms = protocol::steady_now_ms();
-                    if (now_ms < delay_q.front().release_steady_ms) {
-                        const auto wait_ms = delay_q.front().release_steady_ms - now_ms;
-                        q_cv.wait_for(lock, std::chrono::milliseconds(std::min<std::int64_t>(wait_ms, 50)));
+                    const std::int64_t now_us = protocol::steady_now_us();
+                    if (now_us < delay_q.front().release_steady_us) {
+                        const auto wait_us = delay_q.front().release_steady_us - now_us;
+                        q_cv.wait_for(lock, std::chrono::microseconds(
+                            std::min<std::int64_t>(wait_us, 20000)));
                         continue;
                     }
                     item = std::move(delay_q.front());
@@ -266,7 +268,7 @@ private:
         });
 
         char buf[8192];
-        std::int64_t last_release_ms = 0;
+        std::int64_t last_release_us = 0;
         while (running_.load() && !sess->closed.load()) {
             const net_compat::Socket src =
                 client_to_server ? sess->client_sock : sess->server_sock;
@@ -298,22 +300,22 @@ private:
                 break;
             }
 
-            const int base_d = one_way_delay_ms_.load();
-            const int jit = jitter_ms_.load();
-            int total_delay = base_d;
-            if (jit > 0) {
-                std::uniform_int_distribution<int> jdist(-jit, jit);
-                total_delay = std::max(0, base_d + jdist(rng));
+            const std::int64_t base_d_us = static_cast<std::int64_t>(one_way_delay_ms_.load()) * 1000LL;
+            const std::int64_t jit_us = static_cast<std::int64_t>(jitter_ms_.load()) * 1000LL;
+            std::int64_t total_delay_us = base_d_us;
+            if (jit_us > 0) {
+                std::uniform_int_distribution<std::int64_t> jdist(-jit_us, jit_us);
+                total_delay_us = std::max<std::int64_t>(0, base_d_us + jdist(rng));
             }
             // Preserve TCP byte-stream FIFO ordering even with jitter
-            const std::int64_t target_release =
-                std::max(last_release_ms, protocol::steady_now_ms() + total_delay);
-            last_release_ms = target_release;
+            const std::int64_t target_release_us =
+                std::max(last_release_us, protocol::steady_now_us() + total_delay_us);
+            last_release_us = target_release_us;
 
             {
                 std::lock_guard<std::mutex> lock(q_mu);
                 delay_q.push_back(DelayedChunk{
-                    target_release,
+                    target_release_us,
                     std::string(buf, static_cast<std::size_t>(n))
                 });
             }

@@ -91,7 +91,7 @@ struct AdminCmdResult {
 class AuthRbacManager {
 public:
     explicit AuthRbacManager(storage::StorageEngine& store,
-                             int password_hash_iterations = 2500)
+                             int password_hash_iterations = 10000)
         : store_(store), hash_iterations_(password_hash_iterations) {}
 
     void load_from_storage() {
@@ -729,7 +729,7 @@ private:
     }
 
     storage::StorageEngine& store_;
-    int hash_iterations_ = 2500;
+    int hash_iterations_ = 10000;
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, storage::UserRecord> users_;

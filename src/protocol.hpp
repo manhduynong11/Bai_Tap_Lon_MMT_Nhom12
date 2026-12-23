@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 namespace protocol {
@@ -129,12 +130,15 @@ inline ReceiveStatus recv_all(net_compat::Socket socket, void* data,
                               bool allow_clean_eof = false) {
     char* bytes = static_cast<char*>(data);
     std::size_t received = 0;
+    std::int64_t stall_start_ms = -1;
+    constexpr std::int64_t max_mid_frame_stall_ms = 5000;
 
     while (received < size) {
         const std::int64_t result =
             net_compat::socket_recv(socket, bytes + received, size - received);
         if (result > 0) {
             received += static_cast<std::size_t>(result);
+            stall_start_ms = -1;
             continue;
         }
         if (result == 0) {
@@ -155,7 +159,13 @@ inline ReceiveStatus recv_all(net_compat::Socket socket, void* data,
             if (received == 0 && allow_clean_eof) {
                 return ReceiveStatus::Timeout;
             }
-            // Mid-frame timeout: keep waiting briefly or fail cleanly if stalled
+            const std::int64_t now_ms = steady_now_ms();
+            if (stall_start_ms < 0) {
+                stall_start_ms = now_ms;
+            }
+            if ((now_ms - stall_start_ms) < max_mid_frame_stall_ms) {
+                continue;
+            }
             if (error != nullptr) {
                 *error = "socket timeout mid-frame";
             }
@@ -180,10 +190,10 @@ inline bool send_frame(net_compat::Socket socket, const std::string& payload,
 
     const std::uint32_t network_length =
         htonl(static_cast<std::uint32_t>(payload.size()));
-    if (!send_all(socket, &network_length, sizeof(network_length), error)) {
-        return false;
-    }
-    return send_all(socket, payload.data(), payload.size(), error);
+    std::string frame(sizeof(network_length) + payload.size(), '\0');
+    std::memcpy(&frame[0], &network_length, sizeof(network_length));
+    std::memcpy(&frame[sizeof(network_length)], payload.data(), payload.size());
+    return send_all(socket, frame.data(), frame.size(), error);
 }
 
 inline ReceiveStatus recv_frame(net_compat::Socket socket, std::string& payload,

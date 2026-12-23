@@ -156,6 +156,8 @@ void test_auth_rbac_messaging_and_dedup() {
         std::lock_guard<std::mutex> lock(rx_mu);
         check(bob_group_msgs.size() == before_vip, "Muted member message blocked by RBAC");
     }
+    check(charlie.pending_ack_count() == 0,
+          "Non-retryable ERROR 403 clears message from client outbox (no retry spam)");
 
     check(bob.room_admin_cmd("vip", "UNMUTE", "charlie", 0, &msg), "Bob unmutes Charlie", msg);
     const std::string unmuted_mid = charlie.send_group_message("vip", "Allowed after unmute!");
@@ -166,6 +168,11 @@ void test_auth_rbac_messaging_and_dedup() {
     nlohmann::json global_users;
     check(alice.request_user_list("", global_users, &msg) && global_users.size() == 3,
           "USER_LIST returns 3 registered users with ONLINE status");
+
+    // Verify clean logout followed immediately by re-login succeeds reliably
+    check(alice.logout(2000), "Alice logs out cleanly");
+    check(alice.connect_socket(&err) && alice.login("alice", "passA", &msg),
+          "Alice reconnects and logs in again immediately after logout", msg);
 
     alice.stop();
     bob.stop();
@@ -288,6 +295,133 @@ void test_disconnect_recovery_and_half_open_blackhole() {
     server.stop();
 }
 
+void test_mid_frame_timeout_and_client_watchdog() {
+    std::cout << "\n=== Test 4: Mid-Frame SO_RCVTIMEO Resilience & Client Half-Open Watchdog ===\n";
+
+    // 4a. Mid-frame chunked stream pausing 350ms (> 250ms SO_RCVTIMEO)
+    net_compat::Socket listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = 0;
+    bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    listen(listener, 1);
+    const std::uint16_t port = net_compat::local_port(listener);
+    addr.sin_port = htons(port);
+
+    const std::string expected_payload = "{\"type\":\"PING\",\"msg_id\":\"split-1\",\"payload\":\"hello_mid_frame\"}";
+    bool rx_ok = false;
+    std::string rx_payload;
+    std::string rx_err;
+
+    std::thread srv([&]() {
+        net_compat::Socket conn = accept(listener, nullptr, nullptr);
+        if (conn == net_compat::invalid_socket) return;
+        net_compat::set_recv_timeout_ms(conn, 250);
+        rx_ok = (protocol::recv_frame(conn, rx_payload, &rx_err) == protocol::ReceiveStatus::Ok);
+        net_compat::close_socket(conn);
+    });
+
+    net_compat::Socket cli = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    connect(cli, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
+    const std::uint32_t net_len = htonl(static_cast<std::uint32_t>(expected_payload.size()));
+    const std::size_t half = expected_payload.size() / 2;
+    protocol::send_all(cli, &net_len, sizeof(net_len));
+    protocol::send_all(cli, expected_payload.data(), half);
+    std::this_thread::sleep_for(std::chrono::milliseconds(350));  // Exceeds 250ms SO_RCVTIMEO
+    protocol::send_all(cli, expected_payload.data() + half, expected_payload.size() - half);
+    net_compat::close_socket(cli);
+    net_compat::close_socket(listener);
+    srv.join();
+    check(rx_ok && rx_payload == expected_payload,
+          "recv_frame survives 350ms mid-frame pause (>250ms SO_RCVTIMEO)", rx_err);
+
+    // 4b. Client-side autonomous Half-Open blackhole detection & SESSION_RESUME
+    server_engine::ServerConfig scfg;
+    scfg.host = "127.0.0.1";
+    scfg.port = 0;
+    scfg.persist_to_disk = false;
+    scfg.verbose = false;
+    scfg.heartbeat_interval_ms = 2000;
+    scfg.heartbeat_timeout_ms = 6000;  // Longer than client watchdog so CLIENT detects first
+    scfg.reconnect_grace_ms = 15000;
+    scfg.password_hash_iterations = 300;
+
+    server_engine::ChatServerEngine server(scfg);
+    std::string err;
+    check(server.start(&err), "Start server for client-watchdog test", err);
+
+    fault_proxy::ProxyConfig pcfg;
+    pcfg.listen_host = "127.0.0.1";
+    pcfg.listen_port = 0;
+    pcfg.target_host = "127.0.0.1";
+    pcfg.target_port = server.bound_port();
+    fault_proxy::TcpFaultProxy proxy(pcfg);
+    check(proxy.start(&err), "Start TcpFaultProxy for client-watchdog test", err);
+
+    client_core::ClientConfig direct_cfg;
+    direct_cfg.host = "127.0.0.1";
+    direct_cfg.port = server.bound_port();
+    direct_cfg.client_ping_interval_ms = 0;
+
+    client_core::ClientConfig watch_cfg;
+    watch_cfg.host = "127.0.0.1";
+    watch_cfg.port = proxy.bound_port();
+    watch_cfg.auto_reconnect = true;
+    watch_cfg.initial_backoff_ms = 80;
+    watch_cfg.max_backoff_ms = 300;
+    watch_cfg.client_ping_interval_ms = 200;
+    watch_cfg.client_heartbeat_timeout_ms = 600;
+
+    client_core::ChatClientCore sender(direct_cfg);
+    client_core::ChatClientCore client(watch_cfg);
+    check(sender.connect_socket(&err) && client.connect_socket(&err),
+          "Connect sender & watchdog-enabled client");
+
+    sender.register_account("wsender", "1234");
+    client.register_account("wclient", "1234");
+    check(sender.login("wsender", "1234") && client.login("wclient", "1234"),
+          "Login sender & watchdog client");
+
+    std::atomic<int> synced_count{0};
+    client.set_event_callback([&](const protocol::Envelope& env) {
+        if (env.type == protocol::msg_type::GROUP_MSG && env.sender == "wsender") {
+            synced_count.fetch_add(1);
+        }
+    });
+
+    proxy.set_blackhole(true);
+    for (int i = 1; i <= 3; ++i) {
+        const std::string mid = sender.send_group_message("general", "wd_missed_" + std::to_string(i));
+        sender.wait_for_ack(mid, 2000);
+    }
+
+    // Wait for client's own watchdog to break the dead socket (no abort_active_tunnels called!)
+    bool client_dropped = false;
+    for (int w = 0; w < 30; ++w) {
+        if (!client.is_connected()) {
+            client_dropped = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    check(client_dropped, "Client watchdog autonomously dropped Half-Open blackhole socket");
+
+    proxy.set_blackhole(false);
+    check(client.wait_until_resumed(4000), "Client autonomously resumed session after blackhole lifted");
+    for (int w = 0; w < 40 && synced_count.load() < 3; ++w) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    check(synced_count.load() == 3,
+          "All 3 missed messages synced after autonomous client recovery (got " +
+          std::to_string(synced_count.load()) + "/3)");
+
+    client.stop();
+    sender.stop();
+    proxy.stop();
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -300,6 +434,7 @@ int main() {
     test_crypto_and_crc32();
     test_auth_rbac_messaging_and_dedup();
     test_disconnect_recovery_and_half_open_blackhole();
+    test_mid_frame_timeout_and_client_watchdog();
 
     net_compat::cleanup();
     if (g_failures == 0) {

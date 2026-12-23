@@ -1,62 +1,65 @@
-# Nhận Xét Kết Quả Thực Nghiệm, Đánh Giá Hệ Thống & Phương Pháp Cải Thiện (ET4230 – Đề 12)
+# Nhận Xét Kết Quả Thực Nghiệm, Đánh Giá Hệ Thống & Giới Hạn Mô Hình (ET4230 – Đề 12)
 
-Tài liệu này tổng hợp phân tích khoa học trực tiếp từ bộ số liệu đo mới trên socket thật (`results/kb1..kb4_*.csv`, 05 seeds `101..105`, tổng `175` lượt chạy độc lập trong `377.8s`) và 04 biểu đồ trong `plots/`.
+Tài liệu này tổng hợp phân tích khoa học trực tiếp từ bộ số liệu đo mới nhất trên socket thật (`results/kb1..kb4_*.csv`, 05 seeds `101..105`, tổng `175` lượt chạy độc lập; **KB1/KB2/KB4** và bản cập nhật **KB3** sau khi sửa triệt để race condition gửi lặp trong `client_core.hpp`) cùng 04 biểu đồ trong `plots/`.
 
 ---
 
-## 1. Nhận Xét Kết Quả Thực Nghiệm (Phân biệt Quan sát vs Giải thích Lý thuyết)
+## 1. Nhận Xét Kết Quả Thực Nghiệm (Phân biệt Quan sát vs Giải thích Lý thuyết vs Giới hạn)
 
 ### 1.1. Kịch bản 1 (`kb1_scalability.csv` & `plots/kb1_scalability.png`): Mở rộng tải & Khuếch đại Broadcast
 - **Kết quả quan sát:**
-  - Tỷ lệ giao tin thành công đạt `100.00 ± 0.00%` trên mọi cấu hình từ `N = 10` đến `N = 200` client đồng thời.
-  - Với quy mô phòng `M = 10`, thông lượng phát chiều ra tăng gần tuyến tính từ `2,166.26 ± 175.79 msg/s` (`N = 10`) lên `37,573.72 ± 476.05 msg/s` (`N = 200`), độ trễ trung bình giữ dưới `0.80 ms` (`P95 ≤ 2.29 ms`).
-  - Khi tăng quy mô phòng lên `M = 25` (hệ số fan-out gấp `2.5×`), ở `N = 200` thông lượng chiều ra đạt đỉnh **`88,565.30 ± 3,617.63 msg/s`** (`22.14 MB/s` application goodput) và độ trễ `P95` tăng lên `4.24 ± 0.56 ms`.
-- **Giải thích lý thuyết mạng:**
-  - Mỗi tin nhắn vào phòng có `M` thành viên tạo ra `M` bản sao gửi ra chiều xuống ($R_{\text{out}} = M \cdot R_{\text{in}}$). Nhờ kiến trúc **tách luồng Đọc/Ghi + Per-Client Bounded Outbound Queue + Micro-Batching** (nhả mutex trước khi gọi `send_frame`), Server không bị nghẽn khóa khi đẩy gần `89,000 frames/s`.
+  - Tỷ lệ giao tin thành công đạt **`100.00 ± 0.00%`** trên toàn bộ `7` cấu hình từ `N = 10` đến `N = 200` client đồng thời (`duration_sec = 0.251–0.339 s`).
+  - Với quy mô phòng `M = 10`, thông lượng phát chiều ra tăng từ `2,326.87 ± 79.81 msg/s` (`N = 10`, `581.72 KB/s`) lên `38,531.20 ± 1,174.23 msg/s` (`N = 200`, `9,632.80 KB/s`), độ trễ trung bình `0.29–0.66 ms` (`P95 = 0.40–1.43 ms`).
+  - Với quy mô phòng `M = 25`, tại `N = 200` thông lượng chiều ra đạt **`93,793.48 ± 4,493.06 msg/s`** (`23,448.37 ± 1,123.27 KB/s` application goodput), độ trễ trung bình `1.28 ± 0.09 ms` (`P95 = 3.76 ± 0.60 ms`).
+- **Giải thích lý thuyết & Giới hạn phương pháp:**
+  - Mỗi tin nhắn vào phòng `M` thành viên tạo ra `M` bản sao chiều xuống ($R_{\text{out}} = M \cdot R_{\text{in}}$). Nhờ tách luồng Đọc/Ghi + Bounded Outbound Queue + Micro-Batching, hệ thống không rớt gói nào trong dải tải khảo sát.
+  - **Lưu ý trung thực:** Trong KB1, mỗi client nghỉ `15–45 ms` giữa các lần gửi nên tốc độ phát đầu vào mỗi client giữ ổn định khoảng `17.69–23.94 msg/s`. Vì vậy đường cong gần tuyến tính phản ánh hệ số nhân tải `N × M` **chưa chạm ngưỡng bão hòa CPU/mạng tối đa của Server**; cần đánh giá riêng kịch bản flood không nghỉ nếu muốn xác định trần công suất.
 
-### 1.2. Kịch bản 2 (`kb2_payload_nagle.csv` & `plots/kb2_payload_nagle.png`): Cỡ gói, Phân mảnh TCP (`MSS`) & Thuật toán Nagle
+### 1.2. Kịch bản 2 (`kb2_payload_nagle.csv` & `plots/kb2_payload_nagle.png`): Cỡ thông điệp, Hiệu suất Đóng khung & Thuật toán Nagle
 - **Kết quả quan sát:**
-  - Hiệu suất đóng khung (`framing_efficiency_pct`) tăng đúng theo hàm $\frac{L}{L + \text{Header+Envelope}}$: từ **`22.07%`** tại `64 B` lên `69.38%` (`512 B`), `90.06%` (`2 KiB`), `97.31%` (`8 KiB`) và **`98.64%`** tại `16 KiB`.
-  - Goodput ứng dụng tăng mạnh theo cỡ payload: từ `2.34–2.43 Mbps` (`64 B`) lên **`527.11–548.09 Mbps`** (`16 KiB`, tương đương ~11–12 TCP segments `MSS = 1460 B` ghép lại chính xác `100%`).
-  - Tại gói nhỏ nhất `64 B`, tắt Nagle (`TCP_NODELAY = 1`) cho độ trễ tốt và ổn định hơn (`Mean = 30.45 ± 0.17 ms`, `P95 = 31.85 ± 0.26 ms`) so với bật Nagle (`Mean = 31.75 ± 2.69 ms`, `P95 = 37.58 ± 13.33 ms`).
-- **Giải thích kết quả bất thường (Lý thuyết vs Thực nghiệm):**
-  - Dù đường truyền giả lập trong KB2 chỉ đặt `lan_link_delay_ms = 2 ms` (kỳ vọng RTT lý thuyết `≈ 4–6 ms`), độ trễ đo thực tế đạt nền `~30.5 ms` ở cả 2 chế độ. Nguyên nhân là **độ phân giải bộ định thời mặc định của hệ điều hành Windows (`15.625 ms` / tick)**: khi `TcpFaultProxy` gọi `condition_variable::wait_for(2ms)`, OS đánh thức luồng ở nhịp tick kế tiếp (`~15.6 ms` mỗi chiều $\times$ 2 chiều C$\rightarrow$S và S$\rightarrow$C $\approx 31.2\text{ ms}$). Chính độ lượng tử hóa `15.6 ms` này làm mờ bớt khác biệt giữa bật/tắt Nagle ở các cỡ gói lớn `2–16 KiB`.
+  - Hiệu suất đóng khung (`framing_efficiency_pct`, tính chính xác từ kích thước frame thực tế trên dây) tăng từ **`22.07%`** (`64 B`) lên **`69.38%`** (`512 B`), **`90.06%`** (`2 KiB`), **`97.31%`** (`8 KiB`) và **`98.64%`** (`16 KiB`).
+  - Thông lượng khung (`outbound_throughput_mps`) giữ gần như không đổi quanh **`3,658.62–4,922.68 msg/s`** ở mọi cỡ payload (do bị chi phối bởi nhịp gửi `15–35 ms`), nên Goodput ứng dụng tăng tỷ lệ thuận theo cỡ gói từ `2.40–2.49 Mbps` (`64 B`) lên **`507.12–537.38 Mbps`** (`16 KiB`).
+  - Độ trễ trung bình nằm quanh **`30.83–38.08 ms`** (P95 `31.80–54.09 ms`) ở cả hai chế độ `TCP_NODELAY = 0` và `TCP_NODELAY = 1`.
+- **Giải thích bất thường & Giới hạn mô hình:**
+  - **Không kết luận có lợi thế thống kê của Nagle trong phép đo loopback này:** Tại `64 B`, `TCP_NODELAY = 1` cho trung bình `30.83 ± 0.17 ms` so với `TCP_NODELAY = 0` là `33.58 ± 3.77 ms` (do 2 seed ngoại lai ~`37.5–37.9 ms`), nhưng ở các cỡ `512 B–16 KiB`, chiều chênh lệch đảo ngược và độ lệch chuẩn lớn (`±6–8 ms`).
+  - **Nguyên nhân kỹ thuật:** (1) `protocol::send_frame` đã gộp header 4B + payload vào **1 buffer liên tục** nên tránh bẫy write-write-read kích hoạt Nagle; (2) dù đã bật `ScopedHighResTimer(1)` (`timeBeginPeriod(1)` qua `winmm.dll`), `std::condition_variable::wait_for` của MinGW-W64 `winpthreads` trên Windows vẫn có nền lượng tử hóa ~`15.6 ms` mỗi chiều proxy (2 chặng $\approx 31\text{ ms}$, ngoại lai tại bội số `46 ms`, `62 ms`); (3) **Windows Loopback có MTU ~64 KB** nên gói `16 KiB` chỉ thực sự bị phân mảnh theo `MSS = 1460 B` khi chạy qua mạng LAN/Wi-Fi thật (xem cờ `--remote-host` trong `demo/DEMO_2_MAY_VA_WIRESHARK.md`).
 
-### 1.3. Kịch bản 3 (`kb3_network_impairment.csv` & `plots/kb3_network_impairment.png`): Suy hao mạng & Khả năng chống mất tin
+### 1.3. Kịch bản 3 (`kb3_network_impairment.csv` & `plots/kb3_network_impairment.png`): Suy hao mạng, Khôi phục & Bằng chứng Khử trùng
 - **Kết quả quan sát:**
-  - Ở `drop_rate = 0%`, `MDR_raw = MDR_final = 100.00%` và `P95 Latency` tăng tuyến tính theo độ trễ 1 chiều giả lập: `1.31 ms` (`0 ms`) $\rightarrow$ `77.55 ms` (`25 ms`) $\rightarrow$ `190.23 ms` (`75 ms`) $\rightarrow$ `373.41 ms` (`150 ms`).
-  - Khi tiêm sự cố đứt kết nối `5%` và `15%`, tỷ lệ giao tin ngay lần đầu (`MDR_raw`) sụt nghiêm trọng xuống **`46.86%–68.65%`** (`drop 5%`) và **`35.33%–42.30%`** (`drop 15%`).
-  - Nhờ cơ chế tự động kết nối lại (`SESSION_RESUME` + `SYNC_BATCH` + `Outbox Retry` + khử trùng `msg_id`), tỷ lệ giao tin cuối cùng (`MDR_final`) phục hồi về **`99.18%–100.00%`** với **`duplicate_rate_pct = 0.00 ± 0.00%`** trên toàn bộ 60 lượt đo.
-- **Giải thích phần hụt nhỏ `< 0.9%` tại `drop = 15%`, `delay = 75–150 ms`:** Một số rất ít client gặp chuỗi đứt kết nối liên tiếp khiến `Exponential Backoff` dãn thời gian chờ vượt quá cửa sổ chờ `wait_for_ack(6000 ms)` của bài đo.
+  - Khi **`drop_rate = 0%`**: `MDR_raw = MDR_final = 100.00 ± 0.00%`, **`server_dedup_hits = 0.00 ± 0.00`** trên toàn bộ `20/20` lượt chạy (chứng minh không phát sinh gửi lặp giả sau khi sửa race condition giữa `enqueue_or_transmit_reliable` và `supervisor_loop`). Độ trễ `P95` tăng tuyến tính theo độ trễ 1 chiều: `0.55 ms` (`0 ms`) → `75.90 ms` (`25 ms`) → `189.16 ms` (`75 ms`) → `360.00 ms` (`150 ms`).
+  - Khi tiêm sự cố đứt kết nối đột ngột (`5%` và `15%` theo xác suất TCP RST trên khối dữ liệu chiều C→S trong giai đoạn tải):
+    - Tỷ lệ giao tin ngay lần đầu (`MDR_raw`) sụt xuống **`67.09–85.27%`** (`drop 5%`) và **`40.00–62.99%`** (`drop 15%`).
+    - Sau khi tự động kết nối lại (`SESSION_RESUME` + `SYNC_BATCH` + `Outbox Retry`), tỷ lệ giao tin cuối cùng (`MDR_final`) phục hồi lên **`99.90–100.00%`** trên trung bình mọi cấu hình (giá trị thấp nhất trong cả `60` lượt chạy là **`99.609%`**, với `13/60` lượt hụt rất nhỏ `< 0.4%` do chạm biên cửa sổ chờ `5.0 s`).
+  - **Bằng chứng định lượng khử trùng thực tế:** Trong `40` lượt chạy có lỗi (`drop > 0`), **Server đã chủ động chặn và khử trùng tổng cộng `451` bản tin gửi lại** (`server_dedup_hits` tăng đều từ `2.80 ± 1.48` lên `15.00 ± 4.06` ở `drop 5%`, và từ `5.40 ± 2.07` lên `20.40 ± 2.41` ở `drop 15%`). Trong khi đó, tỷ lệ trùng tin mà ứng dụng đích nhìn thấy (`duplicate_rate_pct`, kiểm tra trực tiếp theo từng `(bot, scope, seq)`) là **`0.00 ± 0.00%`** (`client_filtered_dups = 0.00 ± 0.00`).
+- **Giới hạn mô hình:** `TcpFaultProxy` hoạt động ở tầng Transport (TCP RST theo khối dữ liệu chiều C→S), chưa mô phỏng mất gói IP đơn lẻ (Layer 3), và pha khôi phục cuối diễn ra sau khi tắt xác suất đứt (`drop_prob = 0`).
 
 ### 1.4. Kịch bản 4 (`kb4_heartbeat_recovery.csv` & `plots/kb4_heartbeat_recovery.png`): Phát hiện Half-Open TCP & Đánh đổi Heartbeat
 - **Kết quả quan sát:**
-  - Với lỗi `abrupt_rst`, hệ điều hành báo lỗi socket tức thì nên `T_detect = 1.00 ± 0.00 ms` bất kể cấu hình Heartbeat.
-  - Với lỗi `half_open_blackhole` (cắt đường truyền âm thầm không gửi `FIN`/`RST`), thời gian phát hiện tỷ lệ thuận tuyến tính với `T_to`: **`819.67 ± 13.92 ms`** (`T_to = 900 ms`), **`1,695.67 ± 14.79 ms`** (`1800 ms`), và **`3,465.80 ± 39.91 ms`** (`3600 ms`).
-  - Thời gian khôi phục phiên & đồng bộ bù (`T_recover`) chỉ từ `56–73 ms` (`MDR_final = 100.00 ± 0.00%`, `Duplicate = 0.00%`), trong khi chi phí gói điều khiển `PING` giảm nghịch biến từ `25.60 frames/s` (`T_hb = 300 ms`) xuống `12.13` (`600 ms`) và `7.07 frames/s` (`1200 ms`).
-- **Giải thích sai lệch nhỏ so với lý thuyết `[T_to, T_to + T_hb]`:** `T_detect` thực đo thấp hơn `T_to` khoảng `80–135 ms` vì trước thời điểm kích hoạt Blackhole đã có khoảng thời gian nhàn rỗi nhẹ (~100 ms) kể từ gói cuối cùng nhận từ victim, nên bộ đếm `idle_ms` của Watchdog đã tích lũy sẵn trước đó.
+  - Với **`abrupt_rst`** (hệ điều hành báo lỗi socket ngay), đo ở độ phân giải micro giây cho `T_detect = 0.66–0.74 ms` (dải thực đo `0.57–0.89 ms`, **không còn** bị chặn dưới `1.00 ms` như bản cũ).
+  - Với **`half_open_blackhole`** (chặn cả 2 chiều mà không gửi `FIN`/`RST`, pha tiêm lỗi ngẫu nhiên theo seed trong `[0, T_hb]`):
+    - `T_hb / T_to = 300 / 900 ms`: `T_detect = 880.04 ± 120.59 ms`, `pings_per_conn_sec = 2.66 ± 0.09`.
+    - `T_hb / T_to = 600 / 1800 ms`: `T_detect = 1,615.44 ± 233.87 ms`, `pings_per_conn_sec = 1.27 ± 0.08`.
+    - `T_hb / T_to = 1200 / 3600 ms`: `T_detect = 2,746.07 ± 277.91 ms`, `pings_per_conn_sec = 0.71 ± 0.00`.
+    - `MDR_final = 100.00 ± 0.00%`, `duplicate_rate_pct = 0.00 ± 0.00%` và `T_recover ≈ 94–111 ms` (phụ thuộc vào backoff phía client, **không** phụ thuộc `T_hb`).
+- **Đối chiếu lý thuyết:**
+  - Dải lý thuyết chính xác cho thời gian phát hiện kết nối nửa mở phía Server là **`[T_to - T_hb, T_to + 100 ms]`** (vì `last_recv_steady_ms` được cập nhật mỗi lần nhận `PONG` với pha $\phi \in [0, T_{\text{hb}})$ và Watchdog kiểm tra mỗi `100 ms`). Toàn bộ **3/3 điểm thực đo đều nằm gọn trong dải lý thuyết** (`plots/kb4_heartbeat_recovery.png`, KB4-A).
+  - Biểu đồ KB4-B thể hiện đúng sự đánh đổi kỹ thuật: tăng chu kỳ `T_hb` từ `300 ms` lên `1200 ms` giúp **giảm ~3.75× chi phí `PING` chuẩn hóa** (`2.66 → 0.71 gói/kết nối/s`), đổi lại **tăng ~3.12× thời gian phát hiện kết nối chết** (`880 → 2,746 ms`).
+  - *Cải tiến đã hoàn tất ở mã nguồn:* Client hiện cũng đã có **Client-Side Heartbeat Watchdog** (`client_heartbeat_timeout_ms`, kiểm chứng tự động ở Test 4b trong `src/test_system.cpp`) giúp cả 2 đầu đều tự thoát khỏi trạng thái Half-Open TCP.
 
 ---
 
-## 2. Đánh Giá Tổng Thể Hệ Thống
+## 2. Đánh Giá Tổng Thể & Các Hạng Mục Đã Khắc Phục Kỹ Thuật
 
-### Điểm mạnh đạt được
-1. **Đúng bản chất Mạng máy tính & Hệ thống thực tế:** Raw TCP Winsock2, 4-byte Big-Endian Framing + `CRC-32`, tách luồng Đọc/Ghi + Bounded Outbound Queue chống Slow Consumer, Salted SHA-256 + Room RBAC, Heartbeat phát hiện Half-Open TCP và đảm bảo *Effectively-Once Delivery* (`0%` tin trùng).
-2. **Tái lập khoa học & Tính tin cậy cao:** 100% kiểm thử đơn vị/tích hợp (`test_framing`, `test_system`) đạt `PASS`; 175 lượt chạy benchmark trên socket thật có độ lệch chuẩn thấp và giải thích khớp lý thuyết.
-3. **Trải nghiệm Demo hoàn thiện:** Giao diện CLI có gợi ý `/` + `Tab` autocomplete cho lệnh/phòng/user, chống tin nhắn chen ngang dòng đang gõ và có sẵn lệnh `/disconnect_sim`.
-
-### Hạn chế hiện tại (Cần trình bày trung thực trong Báo cáo)
-1. **Mô hình `2 thread / client` (Thread-per-connection):** Chạy rất tốt tới ~200–500 client, nhưng ở quy mô hàng chục nghìn kết nối đồng thời sẽ tốn bộ nhớ stack và chi phí chuyển ngữ cảnh CPU hơn mô hình Event-driven (`IOCP` / `epoll`).
-2. **Đo thực nghiệm hiện chạy trên Loopback + TCP Proxy:** `TcpFaultProxy` hoạt động ở tầng Transport (Layer 4) với độ phân giải timer mặc định Windows (`15.6 ms`), chưa mô phỏng được rớt gói IP đơn lẻ (Layer 3 packet loss gây TCP Retransmission) và chưa có bộ dữ liệu đối chứng trên 2 máy LAN thật.
-3. **Gửi khung làm 2 syscall & Chưa có TLS/E2EE:** `protocol::send_frame` gọi `send_all` 2 lần (header rồi payload); dữ liệu truyền dạng bản rõ JSON (phù hợp bắt gói Wireshark học thuật nhưng hệ thống thực tế cần bọc TLS 1.3).
-
----
-
-## 3. Phương Pháp Cải Thiện Đề Xuất (Ưu tiên theo Mức độ Tác động)
-
-| Ưu tiên | Hạng mục cải thiện | Cách thực hiện cụ thể | Lợi ích mang lại |
-| :---: | :--- | :--- | :--- |
-| **P1 (Cấp bách cho nộp bài)** | **Bổ sung chế độ đo 2 máy LAN thật (`--remote-host`) & Bắt gói Wireshark `.pcapng`** | Thêm tham số `--remote-host <IP> --remote-port 9000` vào `src/benchmark.cpp`, chạy thực tế giữa 2 laptop cùng Wi-Fi/LAN và lưu trace vào `demo/lan_2hosts.pcapng`. | Đáp ứng trọn vẹn quy định bắt buộc Mục II và có bảng đối chứng *Loopback vs LAN thật* trong báo cáo. |
-| **P1 (Cấp bách cho nộp bài)** | **Hoàn thiện `report/` (Báo cáo 15–25 trang, Slide, Bảng phân công 5 TV) & Script đóng gói ZIP** | Viết báo cáo đầy đủ 9 phần theo Mục III từ số liệu trên; tạo `scripts/package_submission.ps1` loại bỏ `build/`, `.venv/`, `data/`, `.git/`. | Hoàn tất 30% điểm Báo cáo & Checklist Mục VII. |
-| **P2 (Tối ưu Mạng & Đo đạc)** | **Gộp 1 buffer gửi trong `protocol::send_frame` & tăng độ phân giải timer proxy (`timeBeginPeriod(1)`)** | Ghép `[4B Length + Payload]` vào 1 buffer liên tục trước khi gọi `send_all` (giảm 50% syscall, tránh bẫy write-write-read của Nagle); dùng `timeBeginPeriod(1)` (`-lwinmm`) hoặc spin-wait cuối trong `fault_proxy.hpp`. | Loại bỏ nhiễu lượng tử `15.6 ms` của Windows ở KB2, giúp tách bạch cực rõ hiệu ứng Nagle trên gói nhỏ `64 B`. |
-| **P3 (Mở rộng Production)** | **Chuyển sang `WSAPoll` / `IOCP` + Nén `zlib` + Bọc TLS 1.3** | Thay mô hình 2 thread/client bằng I/O Multiplexing (`IOCP` trên Windows) kết hợp Thread Pool xử lý logic; bổ sung tùy chọn `--tls` (OpenSSL/Schannel). | Mở rộng lên >10.000 kết nối đồng thời và bảo mật đường truyền chuẩn thực tế. |
+1. **Đã đồng bộ & kiểm chứng toàn bộ 6 tệp thực thi** với `g++ -std=c++17 -O2 -Wall -Wextra -lws2_32` (**0 cảnh báo**) và vượt qua 100% bài test (`test_framing.exe` + 4 nhóm tích hợp trong `test_system.exe`).
+2. **Đã khắc phục các lỗi kỹ thuật cốt lõi:**
+   - Gộp 1 buffer gửi (`send_frame`) và thêm chịu trễ giữa khung `5000 ms` trong `recv_all`.
+   - Sửa race condition đóng socket ở cả Server và Client; bổ sung thu hồi thread worker (`reap_finished_workers`) và đảm bảo thứ tự nghiêm ngặt `RESUME_OK → SYNC_BATCH → live`.
+   - Loại bỏ luồng detached trong `simulate_abrupt_disconnect`, sửa FIFO eviction cho `acked_ids_`, hỗ trợ `send_and_wait_reply` đa luồng, sửa luồng `logout() → login()` tức thì và bổ sung Watchdog phía Client.
+   - Đồng bộ SHA-256 lên `10.000` vòng ở cả code, `configs/server.json` và tài liệu.
+   - Cho `benchmark.exe` đọc trực tiếp `configs/benchmark.json` và thêm chế độ `--remote-host` phục vụ đo đối chứng trên 2 máy LAN.
+   - Sửa race condition gửi lặp sớm giữa `enqueue_or_transmit_reliable` và `supervisor_loop` (`server_dedup_hits = 0` khi mạng sạch, `451` bản trùng được chặn khi mạng lỗi).
+   - Loại bỏ 5 file `.vs/` bị theo dõi nhầm trong Git index.
+3. **Hạn chế kiến trúc còn lại (cần ghi trung thực trong Báo cáo):**
+   - Mô hình `2 thread / client` phù hợp hàng trăm kết nối đồng thời; hệ thống production lớn cần chuyển sang `IOCP` / `WSAPoll`.
+   - Dữ liệu truyền bản rõ JSON phục vụ phân tích Wireshark; triển khai thực tế cần bọc `TLS 1.3`.
+   - Cần chạy thêm **minh chứng LAN thật trên $\ge 2$ máy vật lý** kèm file `.pcapng`, báo cáo PDF và slide bảo vệ do nhóm thực hiện.

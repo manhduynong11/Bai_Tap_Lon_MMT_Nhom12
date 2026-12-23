@@ -21,7 +21,7 @@ struct UserRecord {
     std::string salt_hex;
     std::string password_hash;
     std::string global_role = "USER";  // "SYS_ADMIN" or "USER"
-    int hash_iterations = 2500;
+    int hash_iterations = 10000;
     std::int64_t created_ms = 0;
 };
 
@@ -198,7 +198,7 @@ private:
             u.salt_hex = item.value("salt_hex", "");
             u.password_hash = item.value("password_hash", "");
             u.global_role = item.value("global_role", "USER");
-            u.hash_iterations = item.value("hash_iterations", 2500);
+            u.hash_iterations = item.value("hash_iterations", 10000);
             u.created_ms = item.value("created_ms", static_cast<std::int64_t>(0));
             if (!u.username.empty()) {
                 users_[u.username] = std::move(u);

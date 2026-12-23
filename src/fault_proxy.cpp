@@ -16,6 +16,7 @@ void on_sig(int) { g_stop.store(true); }
 int main(int argc, char* argv[]) {
     std::signal(SIGINT, on_sig);
     std::signal(SIGTERM, on_sig);
+    net_compat::ScopedHighResTimer timer_guard;
 
     fault_proxy::ProxyConfig cfg;
     cfg.listen_host = "0.0.0.0";

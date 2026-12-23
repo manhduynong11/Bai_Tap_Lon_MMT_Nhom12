@@ -5,6 +5,7 @@
 
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <sstream>
 #include <string>
 
@@ -69,7 +70,16 @@ int main(int argc, char* argv[]) {
 
     console_ui::InteractiveConsole ui;
     client_core::ChatClientCore client(cfg);
+    std::mutex active_room_mu;
     std::string active_room = "general";
+    auto get_active_room = [&]() {
+        std::lock_guard<std::mutex> lock(active_room_mu);
+        return active_room;
+    };
+    auto set_active_room = [&](const std::string& room) {
+        std::lock_guard<std::mutex> lock(active_room_mu);
+        active_room = room;
+    };
 
     client.set_event_callback([&](const protocol::Envelope& env) {
         using namespace protocol::msg_type;
@@ -96,6 +106,17 @@ int main(int argc, char* argv[]) {
                 ui.add_known_room(env.meta["room_id"].get<std::string>());
             }
             ui.print_line("[EVENT] " + env.payload);
+            if (env.meta.value("event", "") == "ROOM_ADMIN" &&
+                env.meta.value("action", "") == "KICK" &&
+                env.meta.value("member", "") == client.username()) {
+                const std::string kicked_room = env.meta.value("room_id", env.target);
+                if (get_active_room() == kicked_room) {
+                    set_active_room("general");
+                    ui.set_prompt_context(client.username(), "general");
+                    ui.print_line("[INFO] You were kicked from '" + kicked_room +
+                                  "'. Active room switched to 'general'.");
+                }
+            }
         } else if (env.type == RESUME_OK) {
             const auto missed = env.meta.value("missed_messages", 0);
             ui.print_line("[RECOVERY] Session resumed automatically! Syncing " +
@@ -104,6 +125,11 @@ int main(int argc, char* argv[]) {
         } else if (env.type == ERROR_MSG) {
             const int code = env.meta.value("code", 400);
             ui.print_line("[ERROR " + std::to_string(code) + "] " + env.payload);
+            if (code == 401 && env.meta.value("session_expired", false)) {
+                set_active_room("general");
+                ui.set_prompt_context("", "general");
+                ui.print_line("[INFO] Session expired (Grace Period ended). Please /login <user> <pass> again.");
+            }
         }
     });
 
@@ -125,7 +151,7 @@ int main(int argc, char* argv[]) {
             ui.print_line("[AUTO-REGISTER] " + msg);
         }
         if (client.login(auto_user, auto_pass, &msg)) {
-            ui.set_prompt_context(auto_user, active_room);
+            ui.set_prompt_context(auto_user, get_active_room());
             ui.print_line("[AUTO-LOGIN] Logged in as '" + auto_user +
                           "' (role=" + client.global_role() + ")");
         } else {
@@ -144,7 +170,7 @@ int main(int argc, char* argv[]) {
             }
             bool immediate = false;
             const std::string mid =
-                client.send_group_message(active_room, line, true, &immediate);
+                client.send_group_message(get_active_room(), line, true, &immediate);
             if (!immediate) {
                 ui.print_line("[OUTBOX] Offline/reconnecting: queued msg_id=" + mid +
                               " for automatic delivery upon resume.");
@@ -172,7 +198,11 @@ int main(int argc, char* argv[]) {
                 client.connect_socket(nullptr);
             }
             std::string msg;
-            if (client.register_account(u, p, &msg)) {
+            bool ok = client.register_account(u, p, &msg);
+            if (!ok && !client.is_connected() && client.connect_socket(nullptr)) {
+                ok = client.register_account(u, p, &msg);
+            }
+            if (ok) {
                 ui.add_known_user(u);
                 ui.print_line("[OK] " + msg);
             } else {
@@ -189,17 +219,22 @@ int main(int argc, char* argv[]) {
                 client.connect_socket(nullptr);
             }
             std::string msg;
-            if (client.login(u, p, &msg)) {
-                ui.set_prompt_context(u, active_room);
+            bool ok = client.login(u, p, &msg);
+            if (!ok && !client.is_connected() && client.connect_socket(nullptr)) {
+                ok = client.login(u, p, &msg);
+            }
+            if (ok) {
+                const std::string cur_room = get_active_room();
+                ui.set_prompt_context(u, cur_room);
                 ui.print_line("[OK] Logged in as '" + u + "' (role=" +
-                              client.global_role() + ", active_room=" + active_room + ")");
+                              client.global_role() + ", active_room=" + cur_room + ")");
             } else {
                 ui.print_line("[FAIL] " + msg);
             }
         } else if (cmd == "/logout") {
             client.logout();
-            active_room = "general";
-            ui.set_prompt_context("", active_room);
+            set_active_room("general");
+            ui.set_prompt_context("", "general");
             ui.print_line("[OK] Logged out.");
         } else if (cmd == "/rooms") {
             nlohmann::json rooms;
@@ -229,10 +264,10 @@ int main(int argc, char* argv[]) {
             const bool is_priv = (mode == "private");
             std::string msg;
             if (client.create_room(room, is_priv, &msg)) {
-                active_room = room;
+                set_active_room(room);
                 ui.add_known_room(room);
-                ui.set_prompt_context(client.username(), active_room);
-                ui.print_line("[OK] " + msg + " (active_room=" + active_room + ")");
+                ui.set_prompt_context(client.username(), room);
+                ui.print_line("[OK] " + msg + " (active_room=" + room + ")");
             } else {
                 ui.print_line("[FAIL] " + msg);
             }
@@ -245,10 +280,10 @@ int main(int argc, char* argv[]) {
             }
             std::string msg;
             if (client.join_room(room, &msg)) {
-                active_room = room;
+                set_active_room(room);
                 ui.add_known_room(room);
-                ui.set_prompt_context(client.username(), active_room);
-                ui.print_line("[OK] Active room switched to '" + active_room + "'");
+                ui.set_prompt_context(client.username(), room);
+                ui.print_line("[OK] Active room switched to '" + room + "'");
             } else {
                 ui.print_line("[FAIL] " + msg);
             }
@@ -261,11 +296,11 @@ int main(int argc, char* argv[]) {
             }
             std::string msg;
             if (client.leave_room(room, &msg)) {
-                if (active_room == room) {
-                    active_room = "general";
-                    ui.set_prompt_context(client.username(), active_room);
+                if (get_active_room() == room) {
+                    set_active_room("general");
+                    ui.set_prompt_context(client.username(), "general");
                 }
-                ui.print_line("[OK] Left '" + room + "', active_room=" + active_room);
+                ui.print_line("[OK] Left '" + room + "', active_room=" + get_active_room());
             } else {
                 ui.print_line("[FAIL] " + msg);
             }
@@ -276,10 +311,10 @@ int main(int argc, char* argv[]) {
                 ui.print_line("Usage: /switch <room>  (Go /rooms de xem danh sach phong)");
                 continue;
             }
-            active_room = room;
+            set_active_room(room);
             ui.add_known_room(room);
-            ui.set_prompt_context(client.username(), active_room);
-            ui.print_line("[OK] Active room set to '" + active_room + "'");
+            ui.set_prompt_context(client.username(), room);
+            ui.print_line("[OK] Active room set to '" + room + "'");
         } else if (cmd == "/users") {
             std::string room;
             iss >> room;
@@ -368,7 +403,7 @@ int main(int argc, char* argv[]) {
             std::ostringstream out;
             out << "[STATUS] connected=" << (client.is_connected() ? "YES" : "NO")
                 << " | user=" << client.username()
-                << " | active_room=" << active_room
+                << " | active_room=" << get_active_room()
                 << " | pending_acks=" << client.pending_ack_count()
                 << " | reconnects=" << client.reconnect_count()
                 << " | last_ack_rtt=" << std::fixed << std::setprecision(2)

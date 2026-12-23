@@ -17,6 +17,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace client_core {
@@ -29,6 +30,7 @@ struct ClientConfig {
     int initial_backoff_ms = 150;
     int max_backoff_ms = 2500;
     int client_ping_interval_ms = 4000;
+    int client_heartbeat_timeout_ms = 0;  // 0 = auto 3x client_ping_interval_ms when ping enabled
 };
 
 struct PendingMessage {
@@ -87,12 +89,14 @@ public:
         {
             std::lock_guard<std::mutex> lock(sock_mu_);
             sock_ = sock;
+            last_recv_steady_ms_.store(protocol::steady_now_ms(), std::memory_order_relaxed);
             connected_.store(true);
         }
 
         stopped_.store(false);
         reader_thread_ = std::thread(&ChatClientCore::reader_loop, this);
-        if (cfg_.auto_reconnect || cfg_.client_ping_interval_ms > 0) {
+        if (cfg_.auto_reconnect || cfg_.client_ping_interval_ms > 0 ||
+            cfg_.client_heartbeat_timeout_ms > 0) {
             supervisor_thread_ = std::thread(&ChatClientCore::supervisor_loop, this);
         }
         return true;
@@ -200,6 +204,11 @@ public:
             session_token_.clear();
             authenticated_ = false;
         }
+        {
+            std::lock_guard<std::mutex> lock(outbox_mu_);
+            pending_outbox_.clear();
+        }
+        outbox_cv_.notify_all();
         if (user.empty() || !connected_.load()) {
             return true;
         }
@@ -210,6 +219,7 @@ public:
         env.payload = "LOGOUT";
         protocol::Envelope reply;
         send_and_wait_reply(env, reply, timeout_ms, nullptr);
+        force_abort_current_socket(false);
         return true;
     }
 
@@ -259,12 +269,29 @@ public:
     // Explicitly re-send a specific msg_id (useful for testing server deduplication)
     bool raw_send_envelope(const protocol::Envelope& env, std::string* error = nullptr) {
         std::lock_guard<std::mutex> lock(send_mu_);
-        net_compat::Socket s = current_socket();
-        if (s == net_compat::invalid_socket || !connected_.load()) {
-            if (error != nullptr) *error = "not connected";
-            return false;
+        net_compat::Socket s = net_compat::invalid_socket;
+        {
+            std::lock_guard<std::mutex> slock(sock_mu_);
+            if (sock_ == net_compat::invalid_socket || !connected_.load()) {
+                if (error != nullptr) *error = "not connected";
+                return false;
+            }
+            s = sock_;
+            ++active_sends_;
         }
-        return protocol::send_frame(s, env.serialize(true), error);
+
+        const bool ok = protocol::send_frame(s, env.serialize(true), error);
+
+        std::vector<net_compat::Socket> to_close;
+        {
+            std::lock_guard<std::mutex> slock(sock_mu_);
+            --active_sends_;
+            drain_retired_sockets_locked(to_close);
+        }
+        for (auto rs : to_close) {
+            net_compat::close_socket(rs);
+        }
+        return ok;
     }
 
     bool wait_for_ack(const std::string& msg_id, int timeout_ms = 5000) {
@@ -406,19 +433,14 @@ public:
 
     // Abruptly drops TCP socket (sending TCP RST) for outage_ms, then lets auto-reconnect resume
     void simulate_abrupt_disconnect(int outage_ms) {
+        const std::int64_t now_ms = protocol::steady_now_ms();
+        outage_until_steady_ms_.store(now_ms + std::max(0, outage_ms));
+        outage_resume_start_ms_.store(0);
         outage_paused_.store(true);
-        force_abort_current_socket();
-        std::thread([this, outage_ms]() {
-            if (outage_ms > 0) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(outage_ms));
-            }
-            outage_resume_start_ms_.store(protocol::steady_now_ms());
-            outage_paused_.store(false);
-            state_cv_.notify_all();
-        }).detach();
+        force_abort_current_socket(true);
     }
 
-    void force_abort_current_socket() {
+    void force_abort_current_socket(bool abortive_rst = true) {
         net_compat::Socket s = net_compat::invalid_socket;
         {
             std::lock_guard<std::mutex> lock(sock_mu_);
@@ -427,28 +449,51 @@ public:
             connected_.store(false);
         }
         if (s != net_compat::invalid_socket) {
-            net_compat::set_abortive_close(s);
+            if (abortive_rst) {
+                net_compat::set_abortive_close(s);
+            }
             net_compat::shutdown_both(s);
-            net_compat::close_socket(s);
+
+            std::vector<net_compat::Socket> to_close;
+            {
+                std::lock_guard<std::mutex> lock(sock_mu_);
+                retired_sockets_.push_back(s);
+                drain_retired_sockets_locked(to_close);
+            }
+            for (auto rs : to_close) {
+                net_compat::close_socket(rs);
+            }
         }
         state_cv_.notify_all();
+        wait_cv_.notify_all();
     }
 
 private:
-    net_compat::Socket current_socket() const {
-        std::lock_guard<std::mutex> lock(sock_mu_);
-        return sock_;
+    void drain_retired_sockets_locked(std::vector<net_compat::Socket>& out) {
+        if (!reader_in_recv_ && active_sends_ == 0 && !retired_sockets_.empty()) {
+            out.swap(retired_sockets_);
+        }
     }
 
     void stop_workers_only() {
         stopped_.store(true);
+        outage_paused_.store(false);
         state_cv_.notify_all();
-        force_abort_current_socket();
+        wait_cv_.notify_all();
+        force_abort_current_socket(true);
         if (reader_thread_.joinable()) {
             reader_thread_.join();
         }
         if (supervisor_thread_.joinable()) {
             supervisor_thread_.join();
+        }
+        std::vector<net_compat::Socket> leftover;
+        {
+            std::lock_guard<std::mutex> lock(sock_mu_);
+            leftover.swap(retired_sockets_);
+        }
+        for (auto rs : leftover) {
+            net_compat::close_socket(rs);
         }
     }
 
@@ -460,34 +505,39 @@ private:
     void enqueue_or_transmit_reliable(const protocol::Envelope& env,
                                       bool queue_if_offline,
                                       bool* sent_immediately) {
+        const bool try_send_now = connected_.load() && !outage_paused_.load();
+        const std::int64_t now_ms = protocol::steady_now_ms();
         {
             std::lock_guard<std::mutex> lock(outbox_mu_);
             PendingMessage pm;
             pm.env = env;
             pm.first_queued_us = protocol::steady_now_us();
-            pm.attempts = 0;
+            // Pre-stamp last_sent_ms when transmitting immediately so supervisor_loop
+            // cannot double-send while raw_send_envelope() is in flight.
+            pm.last_sent_ms = try_send_now ? now_ms : 0;
+            pm.attempts = try_send_now ? 1 : 0;
             pending_outbox_.push_back(std::move(pm));
         }
 
         bool ok = false;
-        if (connected_.load() && !outage_paused_.load()) {
+        if (try_send_now) {
             ok = raw_send_envelope(env, nullptr);
-            if (ok) {
-                const std::int64_t now_ms = protocol::steady_now_ms();
+            if (!ok) {
                 std::lock_guard<std::mutex> lock(outbox_mu_);
-                for (auto& pm : pending_outbox_) {
-                    if (pm.env.msg_id == env.msg_id) {
-                        pm.attempts = 1;
-                        pm.last_sent_ms = now_ms;
-                        break;
+                if (queue_if_offline) {
+                    for (auto& pm : pending_outbox_) {
+                        if (pm.env.msg_id == env.msg_id) {
+                            pm.attempts = 0;
+                            pm.last_sent_ms = 0;
+                            break;
+                        }
                     }
+                } else {
+                    pending_outbox_.erase(
+                        std::remove_if(pending_outbox_.begin(), pending_outbox_.end(),
+                                       [&](const PendingMessage& p) { return p.env.msg_id == env.msg_id; }),
+                        pending_outbox_.end());
                 }
-            } else if (!queue_if_offline) {
-                std::lock_guard<std::mutex> lock(outbox_mu_);
-                pending_outbox_.erase(
-                    std::remove_if(pending_outbox_.begin(), pending_outbox_.end(),
-                                   [&](const PendingMessage& p) { return p.env.msg_id == env.msg_id; }),
-                    pending_outbox_.end());
             }
         }
         if (sent_immediately != nullptr) {
@@ -528,14 +578,15 @@ private:
                              std::string* err_out) {
         {
             std::lock_guard<std::mutex> lock(wait_mu_);
-            waiting_msg_id_ = req.msg_id;
-            has_wait_reply_ = false;
+            waiting_ids_.insert(req.msg_id);
+            wait_replies_.erase(req.msg_id);
         }
 
         std::string send_err;
         if (!raw_send_envelope(req, &send_err)) {
             std::lock_guard<std::mutex> lock(wait_mu_);
-            waiting_msg_id_.clear();
+            waiting_ids_.erase(req.msg_id);
+            wait_replies_.erase(req.msg_id);
             if (err_out != nullptr) *err_out = send_err;
             return false;
         }
@@ -543,20 +594,35 @@ private:
         std::unique_lock<std::mutex> lock(wait_mu_);
         const bool got = wait_cv_.wait_for(
             lock, std::chrono::milliseconds(timeout_ms),
-            [&]() { return has_wait_reply_ || stopped_.load() || !connected_.load(); });
-        waiting_msg_id_.clear();
-        if (!got || !has_wait_reply_) {
+            [&]() {
+                return wait_replies_.find(req.msg_id) != wait_replies_.end() ||
+                       stopped_.load() || !connected_.load();
+            });
+        waiting_ids_.erase(req.msg_id);
+        auto it = wait_replies_.find(req.msg_id);
+        if (!got || it == wait_replies_.end()) {
+            wait_replies_.erase(req.msg_id);
             if (err_out != nullptr) *err_out = "timed out or disconnected waiting for server reply";
             return false;
         }
-        reply_out = std::move(wait_reply_);
+        reply_out = std::move(it->second);
+        wait_replies_.erase(it);
         return true;
     }
 
     void reader_loop() {
         while (!stopped_.load()) {
-            net_compat::Socket s = current_socket();
-            if (s == net_compat::invalid_socket || !connected_.load()) {
+            net_compat::Socket s = net_compat::invalid_socket;
+            {
+                std::lock_guard<std::mutex> lock(sock_mu_);
+                if (sock_ == net_compat::invalid_socket || !connected_.load()) {
+                    s = net_compat::invalid_socket;
+                } else {
+                    s = sock_;
+                    reader_in_recv_ = true;
+                }
+            }
+            if (s == net_compat::invalid_socket) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(30));
                 continue;
             }
@@ -564,23 +630,38 @@ private:
             std::string raw;
             std::string err;
             const protocol::ReceiveStatus st = protocol::recv_frame(s, raw, &err);
+
+            bool disconnected_now = false;
+            std::vector<net_compat::Socket> to_close;
+            {
+                std::lock_guard<std::mutex> lock(sock_mu_);
+                reader_in_recv_ = false;
+                if (st != protocol::ReceiveStatus::Ok && st != protocol::ReceiveStatus::Timeout) {
+                    if (sock_ == s) {
+                        sock_ = net_compat::invalid_socket;
+                        connected_.store(false);
+                        retired_sockets_.push_back(s);
+                        disconnected_now = true;
+                    }
+                }
+                drain_retired_sockets_locked(to_close);
+            }
+            for (auto rs : to_close) {
+                net_compat::close_socket(rs);
+            }
+
             if (st == protocol::ReceiveStatus::Timeout) {
                 continue;
             }
             if (st != protocol::ReceiveStatus::Ok) {
-                // Mark socket disconnected if it is still the active socket
-                {
-                    std::lock_guard<std::mutex> lock(sock_mu_);
-                    if (sock_ == s) {
-                        net_compat::close_socket(sock_);
-                        sock_ = net_compat::invalid_socket;
-                        connected_.store(false);
-                    }
+                if (disconnected_now) {
+                    state_cv_.notify_all();
+                    wait_cv_.notify_all();
                 }
-                state_cv_.notify_all();
-                wait_cv_.notify_all();
                 continue;
             }
+
+            last_recv_steady_ms_.store(protocol::steady_now_ms(), std::memory_order_relaxed);
 
             protocol::Envelope env;
             if (!protocol::Envelope::from_string(raw, env, nullptr, true)) {
@@ -623,9 +704,16 @@ private:
             }
             state_cv_.notify_all();
         } else if (env.type == RESUME_OK) {
+            const std::int64_t t0 = resume_attempt_start_ms_.exchange(0);
+            if (t0 > 0) {
+                const std::int64_t rec_ms = protocol::steady_now_ms() - t0;
+                last_recovery_ms_.store(std::max<std::int64_t>(1, rec_ms));
+                outage_resume_start_ms_.store(0);
+            }
             {
                 std::lock_guard<std::mutex> lock(state_mu_);
                 authenticated_ = true;
+                pending_resume_msg_id_.clear();
             }
             state_cv_.notify_all();
         } else if (env.type == PRESENCE_EVENT && env.meta.value("event", "") == "ROOM_JOIN") {
@@ -642,9 +730,8 @@ private:
         // Wake synchronous request-reply waiter if msg_id matches
         {
             std::lock_guard<std::mutex> lock(wait_mu_);
-            if (!waiting_msg_id_.empty() && env.msg_id == waiting_msg_id_) {
-                wait_reply_ = env;
-                has_wait_reply_ = true;
+            if (!env.msg_id.empty() && waiting_ids_.find(env.msg_id) != waiting_ids_.end()) {
+                wait_replies_[env.msg_id] = env;
                 wait_cv_.notify_all();
             }
         }
@@ -660,10 +747,12 @@ private:
             }
             {
                 std::lock_guard<std::mutex> lock(outbox_mu_);
-                acked_ids_.insert(ack_id);
-                if (acked_ids_.size() > 8192) {
-                    acked_ids_.clear();
-                    acked_ids_.insert(ack_id);
+                if (acked_ids_.insert(ack_id).second) {
+                    acked_order_.push_back(ack_id);
+                    while (acked_ids_.size() > 8192 && !acked_order_.empty()) {
+                        acked_ids_.erase(acked_order_.front());
+                        acked_order_.pop_front();
+                    }
                 }
                 pending_outbox_.erase(
                     std::remove_if(pending_outbox_.begin(), pending_outbox_.end(),
@@ -695,6 +784,41 @@ private:
                 }
             }
             emit_event(env);
+            return;
+        }
+
+        if (env.type == ERROR_MSG) {
+            const int code = env.meta.value("code", protocol::err_code::BAD_REQUEST);
+            if (!env.msg_id.empty() &&
+                code != protocol::err_code::QUEUE_FULL &&
+                code != protocol::err_code::INTERNAL_ERR) {
+                std::lock_guard<std::mutex> lock(outbox_mu_);
+                pending_outbox_.erase(
+                    std::remove_if(pending_outbox_.begin(), pending_outbox_.end(),
+                                   [&](const PendingMessage& pm) { return pm.env.msg_id == env.msg_id; }),
+                    pending_outbox_.end());
+                outbox_cv_.notify_all();
+            }
+            protocol::Envelope out_env = env;
+            if (code == protocol::err_code::UNAUTHORIZED && !env.msg_id.empty()) {
+                bool was_resume = false;
+                {
+                    std::lock_guard<std::mutex> lock(state_mu_);
+                    if (!pending_resume_msg_id_.empty() && env.msg_id == pending_resume_msg_id_) {
+                        pending_resume_msg_id_.clear();
+                        session_token_.clear();
+                        authenticated_ = false;
+                        was_resume = true;
+                    }
+                }
+                if (was_resume) {
+                    resume_attempt_start_ms_.store(0);
+                    outage_resume_start_ms_.store(0);
+                    state_cv_.notify_all();
+                    out_env.meta["session_expired"] = true;
+                }
+            }
+            emit_event(out_env);
             return;
         }
 
@@ -750,16 +874,33 @@ private:
         std::int64_t last_client_ping_ms = protocol::steady_now_ms();
 
         while (!stopped_.load()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            std::this_thread::sleep_for(std::chrono::milliseconds(40));
             if (stopped_.load()) break;
 
             if (outage_paused_.load()) {
-                continue;
+                if (protocol::steady_now_ms() >= outage_until_steady_ms_.load()) {
+                    outage_resume_start_ms_.store(protocol::steady_now_ms());
+                    outage_paused_.store(false);
+                    state_cv_.notify_all();
+                } else {
+                    continue;
+                }
             }
 
             if (connected_.load()) {
                 backoff_ms = cfg_.initial_backoff_ms;
                 const std::int64_t now_ms = protocol::steady_now_ms();
+                const int effective_hb_timeout_ms = (cfg_.client_heartbeat_timeout_ms > 0)
+                    ? cfg_.client_heartbeat_timeout_ms
+                    : (cfg_.client_ping_interval_ms > 0 ? cfg_.client_ping_interval_ms * 3 : 0);
+                if (effective_hb_timeout_ms > 0 && is_authenticated()) {
+                    const std::int64_t idle_ms =
+                        now_ms - last_recv_steady_ms_.load(std::memory_order_relaxed);
+                    if (idle_ms >= effective_hb_timeout_ms) {
+                        force_abort_current_socket(true);
+                        continue;
+                    }
+                }
                 if (is_authenticated()) {
                     flush_pending_outbox(900);
                 }
@@ -806,6 +947,7 @@ private:
             const std::int64_t t_start_ms = outage_resume_start_ms_.load() > 0
                 ? outage_resume_start_ms_.load()
                 : protocol::steady_now_ms();
+            resume_attempt_start_ms_.store(t_start_ms, std::memory_order_relaxed);
 
             net_compat::Socket new_sock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (new_sock == net_compat::invalid_socket) {
@@ -829,8 +971,10 @@ private:
             {
                 std::lock_guard<std::mutex> lock(sock_mu_);
                 sock_ = new_sock;
+                last_recv_steady_ms_.store(protocol::steady_now_ms(), std::memory_order_relaxed);
                 connected_.store(true);
             }
+            last_client_ping_ms = protocol::steady_now_ms();
 
             protocol::Envelope resume_req;
             resume_req.type = protocol::msg_type::SESSION_RESUME;
@@ -842,15 +986,42 @@ private:
                 {"last_seq", last_seq_obj}
             };
 
+            {
+                std::lock_guard<std::mutex> lock(state_mu_);
+                pending_resume_msg_id_ = resume_req.msg_id;
+            }
+
             protocol::Envelope resume_rep;
-            if (send_and_wait_reply(resume_req, resume_rep, 4000, nullptr) &&
-                resume_rep.type == protocol::msg_type::RESUME_OK) {
-                const std::int64_t rec_ms = protocol::steady_now_ms() - t_start_ms;
-                last_recovery_ms_.store(std::max<std::int64_t>(1, rec_ms));
-                outage_resume_start_ms_.store(0);
+            const bool got_rep = send_and_wait_reply(resume_req, resume_rep, 4000, nullptr);
+            {
+                std::lock_guard<std::mutex> lock(state_mu_);
+                if (pending_resume_msg_id_ == resume_req.msg_id) {
+                    pending_resume_msg_id_.clear();
+                }
+            }
+
+            if (got_rep && resume_rep.type == protocol::msg_type::RESUME_OK) {
+                const std::int64_t leftover_t0 = resume_attempt_start_ms_.exchange(0);
+                if (leftover_t0 > 0) {
+                    const std::int64_t rec_ms = protocol::steady_now_ms() - leftover_t0;
+                    last_recovery_ms_.store(std::max<std::int64_t>(1, rec_ms));
+                    outage_resume_start_ms_.store(0);
+                }
                 reconnect_count_.fetch_add(1);
                 backoff_ms = cfg_.initial_backoff_ms;
                 flush_pending_outbox();
+                state_cv_.notify_all();
+            } else if (got_rep &&
+                       resume_rep.type == protocol::msg_type::ERROR_MSG &&
+                       resume_rep.meta.value("code", 0) == protocol::err_code::UNAUTHORIZED) {
+                {
+                    std::lock_guard<std::mutex> lock(state_mu_);
+                    session_token_.clear();
+                    authenticated_ = false;
+                }
+                resume_attempt_start_ms_.store(0);
+                outage_resume_start_ms_.store(0);
+                backoff_ms = cfg_.initial_backoff_ms;
                 state_cv_.notify_all();
             } else {
                 force_abort_current_socket();
@@ -865,10 +1036,16 @@ private:
 
     mutable std::mutex sock_mu_;
     net_compat::Socket sock_ = net_compat::invalid_socket;
+    bool reader_in_recv_ = false;
+    int active_sends_ = 0;
+    std::vector<net_compat::Socket> retired_sockets_;
     std::atomic<bool> connected_{false};
     std::atomic<bool> stopped_{false};
     std::atomic<bool> outage_paused_{false};
+    std::atomic<std::int64_t> outage_until_steady_ms_{0};
     std::atomic<std::int64_t> outage_resume_start_ms_{0};
+    std::atomic<std::int64_t> resume_attempt_start_ms_{0};
+    std::atomic<std::int64_t> last_recv_steady_ms_{0};
 
     std::mutex send_mu_;
     std::thread reader_thread_;
@@ -879,6 +1056,7 @@ private:
     bool authenticated_ = false;
     std::string username_;
     std::string session_token_;
+    std::string pending_resume_msg_id_;
     std::string global_role_ = "USER";
     std::unordered_map<std::string, std::uint64_t> last_seen_seq_;
     std::unordered_map<std::string, std::set<std::uint64_t>> delivered_seqs_;
@@ -886,13 +1064,13 @@ private:
     mutable std::mutex outbox_mu_;
     std::condition_variable outbox_cv_;
     std::deque<PendingMessage> pending_outbox_;
-    std::set<std::string> acked_ids_;
+    std::unordered_set<std::string> acked_ids_;
+    std::deque<std::string> acked_order_;
 
     std::mutex wait_mu_;
     std::condition_variable wait_cv_;
-    std::string waiting_msg_id_;
-    bool has_wait_reply_ = false;
-    protocol::Envelope wait_reply_;
+    std::unordered_set<std::string> waiting_ids_;
+    std::unordered_map<std::string, protocol::Envelope> wait_replies_;
 
     std::mutex cb_mu_;
     EventCallback on_event_;

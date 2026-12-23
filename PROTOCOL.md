@@ -11,7 +11,7 @@
   ```
   - **Header (4 byte):** Số nguyên không dấu 32-bit (`uint32_t`) biểu diễn độ dài $N$ (byte) của phần JSON Payload, mã hóa theo chuẩn **Network Byte Order (Big-Endian)** bằng `htonl()` khi gửi và `ntohl()` khi nhận.
   - **Giới hạn an toàn:** $1 \le N \le 1{,}048{,}576$ byte (`1 MiB`). Nếu nhận được $N = 0$ hoặc $N > 1\text{ MiB}$, bên nhận từ chối cấp phát bộ nhớ và đóng kết nối ngay để chống tấn công tràn bộ nhớ (OOM).
-  - **Đảm bảo đọc/ghi đủ khung:** Mọi thao tác gửi/nhận bắt buộc đi qua vòng lặp `protocol::send_all()` và `protocol::recv_all()`.
+  - **Đảm bảo đọc/ghi đủ khung:** Mọi thao tác gửi đi qua `protocol::send_frame()` đóng gói nguyên khối `[4-byte BE Length + UTF-8 JSON]` vào 1 buffer liên tục rồi gọi `protocol::send_all()` (giảm 50% syscall và tránh bẫy write-write-read của thuật toán Nagle). Mọi thao tác nhận đi qua `protocol::recv_all()`, có cơ chế chịu trễ giữa khung (`mid-frame stall tolerance = 5000 ms`) khi vượt qua nhịp poll `SO_RCVTIMEO`.
 
 ---
 
@@ -95,5 +95,5 @@ Mọi bản tin ứng dụng trao đổi giữa Client và Server đều dùng c
 ## 4. Máy trạng thái Kết nối & Cơ chế Chịu lỗi
 1. **`CONNECTED_UNAUTH`**: Kết nối TCP vừa thiết lập. Nếu sau `auth_timeout_ms` (mặc định `15000 ms`) chưa `LOGIN` hoặc `SESSION_RESUME` thành công, Server chủ động đóng socket.
 2. **`AUTHENTICATED_ONLINE`**: Nhận/gửi tin qua hàng đợi `Outbound Queue` riêng (`max = 1024` gói). Server gửi `PING` mỗi `heartbeat_interval_ms` (`5000 ms`).
-3. **`RECONNECTING_GRACE`**: Khi socket đóng bất thường hoặc quá `heartbeat_timeout_ms` (`15000 ms`) không có phản hồi (Half-Open TCP) hoặc tràn hàng đợi (Slow Consumer), Server đóng socket cũ nhưng giữ phiên và `session_token` trong `reconnect_grace_ms` (`60000 ms`), phát `PRESENCE_EVENT (RECONNECTING)`.
-4. **Khôi phục hoàn chỉnh**: Client phát hiện mất kết nối sẽ thử kết nối lại theo `Exponential Backoff + Jitter`, gửi `SESSION_RESUME` để nhận `SYNC_BATCH` (không mất tin chiều nhận) và phát lại hàng đợi `pending_acks` kèm `msg_id` cũ (không mất và không trùng tin chiều gửi).
+3. **`RECONNECTING_GRACE`**: Khi socket đóng bất thường hoặc quá ngưỡng **Heartbeat Watchdog hai chiều** (phía Server: `heartbeat_timeout_ms = 15000 ms`; phía Client: tự động `3 × client_ping_interval_ms = 12000 ms` khi bật `PING`) mà không nhận được khung nào (Half-Open TCP) hoặc tràn hàng đợi (Slow Consumer), bên phát hiện chủ động ngắt socket cũ. Server giữ phiên và `session_token` trong `reconnect_grace_ms` (`60000 ms`) và phát `PRESENCE_EVENT (RECONNECTING)`.
+4. **Khôi phục hoàn chỉnh & Bảo đảm thứ tự**: Client phát hiện mất kết nối sẽ thử kết nối lại theo `Exponential Backoff + Jitter`, gửi `SESSION_RESUME`. Server xếp `RESUME_OK` và toàn bộ các lô `SYNC_BATCH` vào hàng đợi gửi **trước khi** gắn socket mới vào bảng định tuyến `user_conn_`, đảm bảo tin nhắn trực tiếp (live) không bao giờ vượt trước tin đồng bộ bù; đồng thời Client phát lại hàng đợi `pending_acks` kèm `msg_id` cũ (khử trùng tại Server qua Idempotency Cache và tại Client theo `(scope, seq)`).
