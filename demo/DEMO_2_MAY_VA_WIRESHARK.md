@@ -62,11 +62,3 @@ Trong phần **TCP Payload** của bất kỳ bản tin chat nào, 4 byte đầu
 
 ---
 
-## 4. (Tùy chọn) Chạy Benchmark Đối Chứng Thực Tế Giữa 2 Máy LAN
-
-Khi Máy A đang chạy `.\build\server.exe --host 0.0.0.0 --port 9000 --in-memory --quiet`, trên Máy B có thể chạy trực tiếp bộ đo KB1 hoặc KB2 qua mạng Wi-Fi / LAN thật để đối chiếu với số liệu loopback (và quan sát rõ phân mảnh TCP `MSS = 1460 B` trên Wireshark với gói `8–16 KiB`):
-
-```powershell
-# Chạy KB2 với 3 seeds hướng tới Server trên Máy A (192.168.1.10:9000)
-.\build\benchmark.exe --config configs/benchmark.json --kb 2 --seeds 3 --remote-host 192.168.1.10 --remote-port 9000 --results-dir results_lan
-```

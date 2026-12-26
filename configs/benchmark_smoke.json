@@ -1,0 +1,18 @@
+{
+  "seeds": [101],
+  "common": {
+    "clients": 10,
+    "room_size": 10,
+    "payload_bytes": 256,
+    "messages_per_second": 5,
+    "duration_sec": 5,
+    "settle_ms": 300,
+    "drain_sec": 3
+  },
+  "kb1_clients": [10, 20],
+  "kb2_payload_bytes": [64, 16384],
+  "kb3_one_way_delay_ms": [0, 100],
+  "kb4_outage_sec": [0, 2],
+  "kb4_fault_start_sec": 1,
+  "kb4_affected_clients": 3
+}

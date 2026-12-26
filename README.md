@@ -14,7 +14,7 @@ Dự án Bài tập lớn học phần **Mạng máy tính (ET4230 – Bản c�
 - **Hệ điều hành:** Windows 10/11 (64-bit).
 - **Trình biên dịch C++:** MinGW-W64 `g++` hỗ trợ `C++17` (đã kiểm chứng trên `g++ 12.1.0`) + thư viện hệ thống `ws2_32` (Winsock 2.2).
 - **Thư viện JSON:** `nlohmann/json` (`src/json.hpp`, header-only, đi kèm sẵn).
-- **Python 3.10+:** Chỉ dùng cho `plots/plot.py` (`pandas`, `matplotlib`) để xuất đồ thị và bảng thống kê từ dữ liệu đo thực tế `results/*.csv`.
+- **Python 3.10+:** Chỉ dùng cho `plots/plot.py` (`pandas`, `matplotlib`) để xuất đồ thị và bảng thống kê từ dữ liệu đo thực tế `results_v2/*.csv`.
 
 ---
 
@@ -65,44 +65,18 @@ Các lệnh tương tác tiêu biểu trong `client.exe`:
 
 ---
 
-## 4. Tái lập Toàn bộ 04 Kịch bản Thực nghiệm & Vẽ Biểu đồ (5 Seeds)
+## 4. Thực nghiệm v2 – Bám sát các tham số đề bài
 
-```powershell
-# Bước 1: Chạy thực nghiệm tự động trên socket thật (đọc tham số từ configs/benchmark.json)
-.\build\benchmark.exe --config configs/benchmark.json --kb ALL --seeds 5 --results-dir results
+Benchmark mới chỉ thay một biến khảo sát trong mỗi kịch bản: số client, kích thước payload, độ trễ một chiều, thời gian ngắt kết nối. Giữ nguyên ứng dụng ETChat.
 
-# (Tùy chọn chạy nhanh 1 kịch bản khi bảo vệ:
-#  .\build\benchmark.exe --config configs/benchmark.json --kb 1 --seeds 3 --results-dir results)
+Xem [hướng dẫn chi tiết](HUONG_DAN_BENCHMARK_V2.md).
 
-# (Tùy chọn đo thực tế giữa 2 máy LAN cho KB1/KB2 khi Máy A đang chạy server.exe:
-#  .\build\benchmark.exe --config configs/benchmark.json --kb 2 --seeds 3 --remote-host 192.168.1.10 --remote-port 9000)
+    .\build\benchmark.exe --config configs/benchmark_smoke.json --results-dir results_smoke_local
+    .\build\benchmark.exe --config configs/benchmark.json --kb ALL --results-dir results_v2
+    python -m pip install numpy pandas matplotlib
+    python .\plots\plot.py --results-dir results_v2 --plots-dir plots_v2
 
-# Bước 2: Tạo môi trường Python (lần đầu) và vẽ toàn bộ biểu đồ có Error Bars (±1 SD)
-python -m venv .venv
-.\.venv\Scripts\pip install matplotlib pandas
-.\.venv\Scripts\python .\plots\plot.py
-```
-
-Kết quả sinh ra gồm:
-- Dữ liệu thô: `results/kb1_scalability.csv`, `results/kb2_payload_nagle.csv`, `results/kb3_network_impairment.csv`, `results/kb4_heartbeat_recovery.csv` và bảng tổng hợp `results/SUMMARY_STATS.md`.
-- Biểu đồ khoa học: `plots/kb1_scalability.png`, `plots/kb2_payload_nagle.png`, `plots/kb3_network_impairment.png`, `plots/kb4_heartbeat_recovery.png`.
-
-### 4.1. Cấu hình Môi trường Đo & Công thức Chỉ tiêu
-
-- **Môi trường kiểm thử thực tế:**
-  - Hệ điều hành: Windows 11 (`Microsoft Windows NT 10.0.26200.0`, 64-bit).
-  - CPU: `Intel64 Family 6 Model 141 Stepping 1` (12 logical processors).
-  - Trình biên dịch C++: MinGW-W64 `g++ 12.1.0` (`-std=c++17 -O2 -Wall -Wextra -lws2_32`), Winsock 2.2; tự động nạp động `winmm.dll` (`timeBeginPeriod(1)`) trong `benchmark.exe` và `fault_proxy.exe` để đạt độ phân giải timer `1 ms`.
-  - Môi trường Python phân tích/vẽ đồ thị: `Python 3.14.0`, `pandas 3.1.2`, `matplotlib 3.11.2`.
-- **Công thức tính các chỉ tiêu chính:**
-  - **Thông lượng chiều ra (`outbound_throughput_mps`, msg/s):** $R_{\text{out}} = N_{\text{delivered}} / T_{\text{run}}$ (trong đó $T_{\text{run}}$ đo bằng `std::chrono::steady_clock`).
-  - **Application Goodput (`goodput_kbps` / `goodput_mbps`):** $G_{\text{KB/s}} = (N_{\text{delivered}} \cdot L_{\text{payload}}) / (1024 \cdot T_{\text{run}})$ và $G_{\text{Mbps}} = (8 \cdot N_{\text{delivered}} \cdot L_{\text{payload}}) / (10^6 \cdot T_{\text{run}})$.
-  - **Hiệu suất đóng khung (`framing_efficiency_pct`, %):** $\eta = 100 \times L_{\text{payload}} / (4 + L_{\text{json\_envelope}})$.
-  - **Tỷ lệ giao tin (`mdr_raw_pct`, `mdr_final_pct`, %):** $\text{MDR}_{\text{raw}} = 100 \times N_{\text{first\_try}} / N_{\text{expected}}$; $\text{MDR}_{\text{final}} = 100 \times (N_{\text{final}} - N_{\text{app\_dup}}) / N_{\text{expected}}$.
-  - **Tỷ lệ trùng tin ứng dụng (`duplicate_rate_pct`, %):** $D = 100 \times N_{\text{app\_dup}} / \max(1, N_{\text{final}})$ (đo trực tiếp theo cặp `(bot, scope, seq)` và kèm 2 cột độc lập `server_dedup_hits`, `client_filtered_dups`).
-  - **Thời gian phát hiện lỗi (`detect_time_mean_ms`, ms):** Khoảng thời gian đơn điệu từ lúc tiêm sự cố (`fault_injected_us`) tới khi observer nhận `PRESENCE_EVENT (status="RECONNECTING")`.
-  - **Thời gian khôi phục (`recover_time_mean_ms`, ms):** Khoảng thời gian từ lúc mở lại mạng tới khi `SESSION_RESUME` nhận `RESUME_OK`.
-  - **Chi phí Heartbeat chuẩn hóa (`pings_per_conn_sec`):** Tổng gói `PING` do Server phát chia cho tích phân kết nối hoạt động (`active_connections × dt_s`) trong cửa sổ đo.
+Benchmark v2 sử dụng TCP loopback. Dữ liệu mới xuất vào results_v2/ và plots_v2/. Demo LAN dùng server và client riêng.
 
 ---
 
@@ -121,7 +95,7 @@ Kết quả sinh ra gồm:
 ## 6. Khai báo Công cụ & Tài liệu Tham khảo
 
 - **Thư viện mã nguồn mở kế thừa:** `src/json.hpp` sử dụng thư viện [nlohmann/json](https://github.com/nlohmann/json) (MIT License).
-- **Khai báo sử dụng AI hỗ trợ:** Nhóm có sử dụng trợ lý AI làm công cụ hỗ trợ rà soát kiến trúc, gợi ý mẫu mã nguồn và script vẽ biểu đồ; toàn bộ cơ chế giao thức, mã nguồn, bài kiểm thử và số liệu đo thực tế trên socket đều được nhóm kiểm tra, biên dịch, chạy thực nghiệm thực tế và chịu trách nhiệm bảo vệ.
+- **Khai báo sử dụng AI hỗ trợ:** Nhóm có sử dụng trợ lý AI làm công cụ hỗ trợ rà soát kiến trúc, gợi ý mẫu mã nguồn và script vẽ biểu đồ; nhóm cần kiểm tra, biên dịch và chạy lại thực nghiệm trên máy của mình trước khi sử dụng số liệu v2 và chịu trách nhiệm về báo cáo.
 - **Tài liệu tham khảo chính:**
   1. Giáo trình / Bài giảng học phần *Mạng máy tính (ET4230)*, Trường Điện – Điện tử, Đại học Bách khoa Hà Nội.
   2. J. F. Kurose, K. W. Ross, *Computer Networking: A Top-Down Approach*, 8th Edition, Pearson.

@@ -25,14 +25,9 @@
      - `SERVER_ACK` + chống trùng lặp bản tin bằng `msg_id` (Idempotency).
      - Client tự động kết nối lại với `Exponential Backoff + Jitter`, gửi `SESSION_RESUME` kèm `last_seq` để nhận bù tin nhắn nhỡ qua `SYNC_BATCH` và gửi lại các tin trong hàng đợi chưa nhận ACK.
 
-## 3. Yêu cầu Thí nghiệm & Dữ liệu (`src/benchmark.cpp` & `src/fault_proxy.cpp`)
-- Xây dựng `src/benchmark.cpp` chạy tự động trên socket thật với **04 kịch bản thử nghiệm** (mỗi kịch bản khảo sát **02 tham số**, lặp **05 lần với 05 seeds khác nhau `101..105`**):
-  - **KB1 (`results/kb1_scalability.csv`):** Số client đồng thời ($10, 50, 100, 200$) $\times$ Quy mô phòng nhận ($10, 25$).
-  - **KB2 (`results/kb2_payload_nagle.csv`):** Kích thước thông điệp ($64\text{ B}, 512\text{ B}, 2\text{ KB}, 8\text{ KB}, 16\text{ KB}$) $\times$ `TCP_NODELAY` (Bật / Tắt Nagle).
-  - **KB3 (`results/kb3_network_impairment.csv`):** Độ trễ mạng giả lập qua TCP Proxy ($0, 25, 75, 150\text{ ms}$) $\times$ Tỷ lệ đứt kết nối đột ngột ($0\%, 5\%, 15\%$).
-  - **KB4 (`results/kb4_heartbeat_recovery.csv`):** Chu kỳ Heartbeat $(T_{\text{hb}}, T_{\text{to}})$ $\times$ Chế độ đứt mạng (`Abrupt RST` so với `Half-Open Blackhole`).
-- **Chỉ tiêu đo bắt buộc:** Thông lượng tin nhắn (`msg/s`) & Goodput (`KB/s`), Độ trễ trung bình / SD / P50 / P95 / P99 (`ms`), Tỷ lệ gửi thành công trước & sau khôi phục (`%`) + Tỷ lệ trùng tin (`%`), Thời gian phát hiện lỗi $T_{\text{detect}}$ (`ms`) & Thời gian khôi phục đồng bộ $T_{\text{recover}}$ (`ms`).
-- **Nguyên tắc liêm chính học thuật:** TUYỆT ĐỐI KHÔNG tự bịa dữ liệu hoặc tạo kết quả giả; mọi con số trong `results/*.csv` phải do tiến trình C++ đo trực tiếp trên gói tin socket.
+## 3. Thực nghiệm
+
+Xem HUONG_DAN_BENCHMARK_V2.md. Mỗi kịch bản thay đổi một tham số. Dùng dữ liệu đo thực tế, 5 seed mỗi cấu hình. Không tạo số liệu giả.
 
 ## 4. Cấu trúc thư mục & Phân công 05 thành viên
 - `src/net_compat.hpp`, `src/protocol.hpp`, `src/test_framing.cpp`: **(TV1)** Tầng tương thích mạng, Framing 4-byte Big-Endian, Envelope JSON, CRC32 & bắt gói Wireshark.
@@ -41,7 +36,7 @@
 - `src/client_core.hpp`, `src/console_ui.hpp`, `src/client.cpp`, `src/test_system.cpp`: **(TV4)** Lõi Client tự phục hồi, giao diện CLI gợi ý lệnh `/` + `Tab` autocomplete cho Demo 2 máy & kiểm thử tích hợp.
 - `src/fault_proxy.cpp`, `src/benchmark.cpp`, `plots/plot.py`: **(TV5)** Bộ giả lập suy hao mạng TCP, chạy thực nghiệm 4 kịch bản $\times$ 5 seeds & vẽ đồ thị.
 - `configs/`: Cấu hình Server và tham số thực nghiệm JSON.
-- `results/`: Dữ liệu `.csv` đo thực tế từ `benchmark.exe`.
+- `results_v2/`: Dữ liệu `.csv` đo thực tế từ `benchmark.exe`.
 - `plots/`: Script `plot.py` và biểu đồ `.png` có tiêu đề, chú giải, đơn vị, error bars ($\pm 1\text{ SD}$).
 - `demo/`: Kịch bản chạy thực tế trên $\ge 2$ máy LAN, log và file bắt gói Wireshark (`.pcapng`).
 - `report/`: Báo cáo PDF (15–25 trang) và slide bảo vệ.

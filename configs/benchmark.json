@@ -1,41 +1,18 @@
 {
   "seeds": [101, 102, 103, 104, 105],
-  "kb1_scalability": {
-    "clients": [10, 50, 100, 200],
-    "room_sizes": [10, 25],
-    "payload_bytes": 256,
-    "messages_per_client": 6,
-    "send_interval_ms_range": [15, 45]
-  },
-  "kb2_payload_nagle": {
-    "payload_sizes": [64, 512, 2048, 8192, 16384],
-    "tcp_nodelay_options": [true, false],
+  "common": {
     "clients": 20,
     "room_size": 10,
-    "messages_per_client": 8,
-    "send_interval_ms_range": [15, 35],
-    "lan_link_delay_ms": 2
+    "payload_bytes": 256,
+    "messages_per_second": 10,
+    "duration_sec": 30,
+    "settle_ms": 1000,
+    "drain_sec": 10
   },
-  "kb3_network_impairment": {
-    "one_way_delays_ms": [0, 25, 75, 150],
-    "jitter_ratio": 0.2,
-    "drop_rates": [0.0, 0.05, 0.15],
-    "clients": 16,
-    "room_size": 8,
-    "payload_bytes": 512,
-    "messages_per_client": 8,
-    "send_interval_ms_range": [35, 65]
-  },
-  "kb4_heartbeat_recovery": {
-    "heartbeat_pairs_ms": [
-      {"interval_ms": 300, "timeout_ms": 900},
-      {"interval_ms": 600, "timeout_ms": 1800},
-      {"interval_ms": 1200, "timeout_ms": 3600}
-    ],
-    "fault_modes": ["abrupt_rst", "half_open_blackhole"],
-    "clients": 10,
-    "affected_clients": 3,
-    "abrupt_outage_ms": 500,
-    "payload_bytes": 256
-  }
+  "kb1_clients": [10, 20, 50, 100, 200],
+  "kb2_payload_bytes": [64, 256, 512, 1024, 4096, 16384],
+  "kb3_one_way_delay_ms": [0, 25, 50, 100, 150, 250],
+  "kb4_outage_sec": [0, 1, 3, 5, 10, 20],
+  "kb4_fault_start_sec": 5,
+  "kb4_affected_clients": 3
 }
