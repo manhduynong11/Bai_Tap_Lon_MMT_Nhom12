@@ -69,6 +69,10 @@ Các lệnh tương tác tiêu biểu trong `client.exe`:
 
 Benchmark mới chỉ thay một biến khảo sát trong mỗi kịch bản: số client, kích thước payload, độ trễ một chiều, thời gian ngắt kết nối. Giữ nguyên ứng dụng ETChat.
 
+**[Kết quả 4 kịch bản và đề xuất cải tiến](report/benchmark/THUC_NGHIEM.md)** · [Đồ thị PNG](report/benchmark/plots_final/) · [CSV gốc](report/benchmark/results_v2/)
+
+Nhóm đã chạy 115 lượt trên loopback. Bộ số liệu báo cáo được lưu riêng trong `report/benchmark/` để các lần chạy mới ở thư mục gốc không ghi đè lên kết quả này.
+
 Xem [hướng dẫn chi tiết](HUONG_DAN_BENCHMARK_V2.md).
 
     .\build\benchmark.exe --config configs/benchmark_smoke.json --results-dir results_smoke_local
